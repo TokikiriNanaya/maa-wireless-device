@@ -1,0 +1,8 @@
+#include <windows.h>
+
+// Resource IDs shared with MaaFastcap.cpp.
+#define IDR_DROIDCAST_APK 101
+#define IDR_MINITOUCH_BIN 102
+
+IDR_DROIDCAST_APK RCDATA "@DROIDCAST_APK@"
+IDR_MINITOUCH_BIN RCDATA "@MINITOUCH_BIN@"

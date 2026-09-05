@@ -11,13 +11,16 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"  // bundled in externals/
-#include "resources_data.h"  // generated: embedded APK + minitouch
 
 #include <opencv2/core/mat.hpp>  // resolved via -I externals/opencv/include/
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+
+// RCDATA resources embedded by resources.rc (DroidCast APK + minitouch).
+#define IDR_DROIDCAST_APK 101
+#define IDR_MINITOUCH_BIN 102
 
 #include <algorithm>
 #include <chrono>
@@ -524,6 +527,23 @@ private:
         return adb_shell(remote_cmd, discard);
     }
 
+    // Stage one of our embedded RCDATA resources (DroidCast APK, minitouch)
+    // onto the device by writing it to a temp file and `adb push`ing it.
+    bool push_resource(int resid, const std::string& remote)
+    {
+        HRSRC hr = FindResourceW(nullptr, MAKEINTRESOURCEW(resid), RT_RCDATA);
+        if (!hr) {
+            OutputDebugStringA("[MaaFastcap] RCDATA resource not found\n");
+            return false;
+        }
+        HGLOBAL hg = LoadResource(nullptr, hr);
+        if (!hg) return false;
+        const uint8_t* data = static_cast<const uint8_t*>(LockResource(hg));
+        DWORD size = SizeofResource(nullptr, hr);
+        if (!data || size == 0) return false;
+        return push_embedded(data, size, remote);
+    }
+
     bool push_embedded(const uint8_t* data, size_t size, const std::string& remote)
     {
         wchar_t tmpdir[MAX_PATH] = { 0 };
@@ -576,9 +596,7 @@ private:
     {
         // Kill any prior instance.
         adb_shell("pkill -f com.rayworks.droidcast.Main");
-        return push_embedded(maa_fastcap::kDroidCastApk,
-                             maa_fastcap::kDroidCastApkSize,
-                             kDroidCastApkRemote);
+        return push_resource(IDR_DROIDCAST_APK, kDroidCastApkRemote);
     }
 
     bool start_droidcast_service()
@@ -599,9 +617,7 @@ private:
     bool push_minitouch_binary()
     {
         adb_shell("pkill -f MaaFastcap-minitouch");
-        if (!push_embedded(maa_fastcap::kMinitouchBin,
-                           maa_fastcap::kMinitouchBinSize,
-                           kMinitouchRemote)) return false;
+        if (!push_resource(IDR_MINITOUCH_BIN, kMinitouchRemote)) return false;
         adb_shell("chmod 755 " + std::string(kMinitouchRemote));
         return true;
     }

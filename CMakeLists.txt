@@ -5,8 +5,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-
 if(NOT WIN32)
     message(FATAL_ERROR "MaaFastcap is Windows-only (x64).")
 endif()
@@ -17,40 +15,25 @@ endif()
 
 # ---- Sources -----------------------------------------------------------------
 
-# Embed the on-device binaries (DroidCast APK + minitouch) into the DLL so
-# the output is self-contained — no need to ship these next to MaaCore.
-# The generated .cpp goes into the build tree and is produced at CONFIGURE
-# time. (A custom build command is fragile under the VS generator — MSBuild
-# occasionally "succeeds" without running it. The inputs are committed
-# binaries that never change between builds, so configure-time generation is
-# strictly simpler.)
-set(GEN_RESOURCES_CPP "${CMAKE_CURRENT_BINARY_DIR}/resources_data.cpp")
-execute_process(
-    COMMAND "${Python_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/embed_resources.py"
-            "${CMAKE_SOURCE_DIR}/externals/DroidCast-debug-1.3.0.apk"
-            "${CMAKE_SOURCE_DIR}/externals/minitouch"
-            "${GEN_RESOURCES_CPP}"
-    RESULT_VARIABLE _embed_result
-)
-if(NOT _embed_result EQUAL 0)
-    message(FATAL_ERROR "embed_resources.py failed (${_embed_result}) — see output above.")
-endif()
-
-set(MAABASE_SOURCES
-    src/MaaFastcap.cpp
-    "${GEN_RESOURCES_CPP}"   # generated
+# Embed the on-device binaries (DroidCast APK + minitouch) into the DLL as
+# Win32 RCDATA resources so the output is self-contained. The .rc is produced
+# from a template with absolute paths baked in (rc.exe resolves RCDATA file
+# paths relative to its working directory, so absolute paths are the safe
+# choice under the VS generator).
+set(DROIDCAST_APK "${CMAKE_SOURCE_DIR}/externals/DroidCast-debug-1.3.0.apk")
+set(MINITOUCH_BIN "${CMAKE_SOURCE_DIR}/externals/minitouch")
+configure_file(
+    "${CMAKE_SOURCE_DIR}/src/resources.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/resources.rc"
+    @ONLY
 )
 
 set(MAABASE_SOURCES
     src/MaaFastcap.cpp
-    "${GEN_RESOURCES_CPP}"   # generated
+    "${CMAKE_CURRENT_BINARY_DIR}/resources.rc"
 )
 
 add_library(MaaFastcap SHARED ${MAABASE_SOURCES})
-
-# The generated hex-array file is ~25 MB of const data — no point optimising
-# it. Compiling it with /Od keeps the Release build fast.
-set_source_files_properties("${GEN_RESOURCES_CPP}" PROPERTIES COMPILE_OPTIONS "/Od")
 
 # Strip the default "lib" prefix; the DLL must be named exactly MaaAdbControlUnit.dll.
 set_target_properties(MaaFastcap PROPERTIES
@@ -87,7 +70,6 @@ if(EXISTS "${OPENCV_INCLUDE}/opencv2/core/mat.hpp")
     target_include_directories(MaaFastcap PRIVATE
         "${OPENCV_INCLUDE}"
         "${CMAKE_SOURCE_DIR}/externals"   # stb_image.h
-        "${CMAKE_SOURCE_DIR}/src"         # resources_data.h (included by the generated cpp)
     )
 else()
     message(WARNING
