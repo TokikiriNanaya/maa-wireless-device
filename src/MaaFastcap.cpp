@@ -1,9 +1,9 @@
 // MaaFastcap.cpp -- low-latency ControllerUnit DLL for MAA
 //
-// Replacement for MaaAdbControlUnit.dll that streams JPEG frames from
-// DroidCast (HTTP on the phone, forwarded via `adb forward tcp:53516 ...`)
-// and injects taps / swipes through minitouch over a TCP socket forwarded
-// from the phone's localabstract:minitouch.
+// Replacement for MaaAdbControlUnit.dll that pulls JPEG frames from DroidCast
+// (HTTP server on the phone, reached through `adb forward tcp:53516 tcp:53516`)
+// and injects taps / swipes via the stock `adb shell input` path (no root,
+// no extra on-device binary required).
 //
 // vtable layout MUST match the MaaFramework ControlUnitAPI exactly — see
 // src/MaaCore/Controller/MaaFwControlUnitInterface.h in the MAA source.
@@ -18,15 +18,15 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
-// RCDATA resources embedded by resources.rc (DroidCast APK + minitouch).
+// RCDATA resource embedded by resources.rc (DroidCast APK).
 #define IDR_DROIDCAST_APK 101
-#define IDR_MINITOUCH_BIN 102
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -92,18 +92,14 @@ public:
 // ============================================================================
 namespace
 {
-constexpr int kDisplayW = 1080;     // matches wm size override on user's device
-constexpr int kDisplayH = 1920;
 constexpr int kDroidCastPort = 53516;
-constexpr int kMinitouchLocalPort = 17173;
 constexpr int kDroidCastConnectTimeoutMs = 3000;
-constexpr int kMinitouchConnectTimeoutMs = 3000;
-constexpr int kJpegHttpTimeoutMs = 6000;
+constexpr int kJpegHttpTimeoutMs = 8000;
 
-// Path where we stage DroidCast.apk and minitouch on the device. Survives
-// across reconnects until reboot.
+// Path where we stage DroidCast.apk on the device. Survives reconnects
+// until reboot.
 constexpr auto kDroidCastApkRemote = "/data/local/tmp/MaaFastcap-DroidCast.apk";
-constexpr auto kMinitouchRemote   = "/data/local/tmp/MaaFastcap-minitouch";
+constexpr auto kDroidCastLogRemote = "/data/local/tmp/MaaFastcap-droidcast.log";
 
 // ============================================================================
 // 3. Plumbing: spawn adb.exe, socket helpers, time.
@@ -285,13 +281,12 @@ public:
 
     bool connect() override
     {
-        if (!wsa().ok()) return false;
-        if (!push_droidcast_apk())      return false;
-        if (!start_droidcast_service()) return false;
-        if (!push_minitouch_binary())   return false;
-        if (!start_minitouch_service()) return false;
-        if (!request_uuid(m_uuid))      return false;
+        if (!wsa().ok()) { diag("wsa init failed"); return false; }
+        if (!ensure_attached())  { diag("device not attached"); return false; }
+        if (!ensure_droidcast()) { diag("droidcast not ready");  return false; }
+        if (!request_uuid(m_uuid)) return false;
         m_connected = true;
+        diag("connect OK, serial=" + m_serial);
         return true;
     }
 
@@ -329,23 +324,27 @@ public:
 
     // ---- screencap via DroidCast ----------------------------------------
 
-    bool screencap(cv::Mat& image) override
+    // One raw HTTP round-trip; returns the JPEG body (empty on failure).
+    bool http_screenshot(std::string& body)
     {
+        body.clear();
         SOCKET sock = connect_tcp("127.0.0.1", kDroidCastPort, kDroidCastConnectTimeoutMs);
         if (sock == INVALID_SOCKET) return false;
 
+        // Ask for a JPEG at the display's native resolution (no fixed
+        // width/height): DroidCast then returns the untouched frame, which is
+        // what MAA's resolution-adaptive pipeline expects.
         const std::string req =
-            "GET /screenshot?format=jpeg&width=" + std::to_string(kDisplayW) +
-            "&height=" + std::to_string(kDisplayH) +
-            " HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            "GET /screenshot?format=jpeg&quality=85 HTTP/1.1\r\n"
+            "Host: localhost\r\nConnection: close\r\n\r\n";
 
         if (!send_all(sock, req.data(), req.size())) {
             closesocket(sock); return false;
         }
 
-        // Read all of response (small, ~1.5 MB max).
+        // Read all of response (a few MB max).
         std::string raw;
-        raw.reserve(2 * 1024 * 1024);
+        raw.reserve(4 * 1024 * 1024);
         char chunk[16 * 1024];
         auto deadline = GetTickCount64() + kJpegHttpTimeoutMs;
         while (true) {
@@ -367,13 +366,24 @@ public:
         // Split header / body at \r\n\r\n.
         size_t hdr_end = raw.find("\r\n\r\n");
         if (hdr_end == std::string::npos) return false;
-        size_t body_off = hdr_end + 4;
-        const unsigned char* body = reinterpret_cast<const unsigned char*>(raw.data() + body_off);
-        size_t body_len = raw.size() - body_off;
+        body = raw.substr(hdr_end + 4);
+        // A valid JPEG always starts with FFD8.
+        if (body.size() < 4 || (uint8_t)body[0] != 0xFF || (uint8_t)body[1] != 0xD8)
+            return false;
+        return true;
+    }
+
+    bool screencap(cv::Mat& image) override
+    {
+        std::string body;
+        // The DroidCast instance occasionally needs a moment between sessions;
+        // one retry covers that without slowing the steady state.
+        if (!http_screenshot(body) && !http_screenshot(body)) return false;
 
         int w = 0, h = 0, ch = 0;
         // stbi_load_from_memory returns RGB (channels=3).
-        unsigned char* rgb = stbi_load_from_memory(body, (int)body_len, &w, &h, &ch, 3);
+        unsigned char* rgb = stbi_load_from_memory(
+            reinterpret_cast<const unsigned char*>(body.data()), (int)body.size(), &w, &h, &ch, 3);
         if (!rgb) return false;
 
         // Fill cv::Mat as BGR (OpenCV default). stb gives RGB.
@@ -392,62 +402,52 @@ public:
         return !image.empty();
     }
 
-    // ---- touch via minitouch --------------------------------------------
+    // ---- touch via `adb shell input` ------------------------------------
 
     bool click(int x, int y) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        if (!ensure_minitouch_sock()) return false;
-        std::ostringstream c;
-        c << "d 0 " << x << ' ' << y << " 50\nc\nu 0\n";
-        return send_all((SOCKET)m_minitouch_sock, c.str().data(), c.str().size());
+        std::string out;
+        return adb_shell("input tap " + std::to_string(x) + " " + std::to_string(y), out);
     }
 
     bool swipe(int x1, int y1, int x2, int y2, int duration) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        if (!ensure_minitouch_sock()) return false;
         std::ostringstream c;
-        c << "d 0 " << x1 << ' ' << y1 << " 50\n";
-        send_all((SOCKET)m_minitouch_sock, c.str().data(), c.str().size());
-        c.str(""); c.clear();
-
-        int steps = std::max(5, duration / 8);
-        for (int i = 1; i <= steps; ++i) {
-            double t = (double)i / steps;
-            int x = (int)(x1 + (x2 - x1) * t + 0.5);
-            int y = (int)(y1 + (y2 - y1) * t + 0.5);
-            c << "m 0 " << x << ' ' << y << " 50\n";
-        }
-        c << "c\nu 0\n";
-        return send_all((SOCKET)m_minitouch_sock, c.str().data(), c.str().size());
+        c << "input swipe " << x1 << ' ' << y1 << ' ' << x2 << ' ' << y2 << ' ' << duration;
+        std::string out;
+        return adb_shell(c.str(), out);
     }
 
-    bool touch_down(int contact, int x, int y, int pressure) override
+    // Multi-touch gestures (used by MAA's precise-input path). `input
+    // motionevent` takes DOWN/MOVE/UP with explicit coordinates, so we track
+    // the latest point per contact to synthesize UP.
+    bool touch_down(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        if (!ensure_minitouch_sock()) return false;
-        std::ostringstream c;
-        c << "d " << contact << ' ' << x << ' ' << y << ' ' << pressure << '\n';
-        c << "c\n";
-        return send_all((SOCKET)m_minitouch_sock, c.str().data(), c.str().size());
+        m_contact_pos[contact] = { x, y };
+        std::string out;
+        return adb_shell("input motionevent DOWN " + std::to_string(x) + " " + std::to_string(y), out);
     }
-    bool touch_move(int contact, int x, int y, int pressure) override
+    bool touch_move(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        if (!ensure_minitouch_sock()) return false;
-        std::ostringstream c;
-        c << "m " << contact << ' ' << x << ' ' << y << ' ' << pressure << '\n';
-        c << "c\n";
-        return send_all((SOCKET)m_minitouch_sock, c.str().data(), c.str().size());
+        m_contact_pos[contact] = { x, y };
+        std::string out;
+        return adb_shell("input motionevent MOVE " + std::to_string(x) + " " + std::to_string(y), out);
     }
     bool touch_up(int contact) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        if (!ensure_minitouch_sock()) return false;
-        std::ostringstream c;
-        c << "u " << contact << "\nc\n";
-        return send_all((SOCKET)m_minitouch_sock, c.str().data(), c.str().size());
+        auto it = m_contact_pos.find(contact);
+        if (it == m_contact_pos.end()) return true; // nothing down -> nothing to do
+        std::string out;
+        bool ok = adb_shell("input motionevent UP " + std::to_string(it->second.first) + " " +
+                                std::to_string(it->second.second),
+                            out);
+        m_contact_pos.erase(it);
+        return ok;
     }
 
     // ---- keyboard / text ------------------------------------------------
@@ -473,8 +473,12 @@ public:
 
     bool find_device(std::vector<std::string>& devices) override
     {
+        // Plain `adb devices` — no -s filter here, this runs before the unit
+        // is attached.
         SpawnResult r;
-        if (!adb_call({"devices"}, r, 4000)) return false;
+        std::ostringstream cmd;
+        cmd << quote_arg(m_adb) << " devices";
+        if (!spawn_capture(cmd.str(), r, 4000)) return false;
         std::istringstream iss(r.out);
         std::string line;
         while (std::getline(iss, line)) {
@@ -527,8 +531,8 @@ private:
         return adb_shell(remote_cmd, discard);
     }
 
-    // Stage one of our embedded RCDATA resources (DroidCast APK, minitouch)
-    // onto the device by writing it to a temp file and `adb push`ing it.
+    // Stage our embedded RCDATA resource (DroidCast APK) onto the device by
+    // writing it to a temp file and `adb push`ing it.
     bool push_resource(int resid, const std::string& remote)
     {
         HRSRC hr = FindResourceA(nullptr, MAKEINTRESOURCEA(resid), RT_RCDATA);
@@ -590,91 +594,95 @@ private:
         return spawn_capture(cmd.str(), r, 4000) && r.exit_code == 0;
     }
 
-    // ---- DroidCast helpers ---------------------------------------------
+    // ---- lifecycle helpers ----------------------------------------------
 
-    bool push_droidcast_apk()
+    void diag(const std::string& msg)
     {
-        // Kill any prior instance.
-        adb_shell("pkill -f com.rayworks.droidcast.Main");
-        return push_resource(IDR_DROIDCAST_APK, kDroidCastApkRemote);
-    }
-
-    bool start_droidcast_service()
-    {
-        std::string out;
-        // Background-start via setsid + nohup; redirect I/O so the shell session can exit.
-        std::string cmd =
-            std::string("setsid sh -c 'CLASSPATH=") + kDroidCastApkRemote +
-            " nohup app_process /system/bin com.rayworks.droidcast.Main "
-            "> /data/local/tmp/MaaFastcap-droidcast.log 2>&1 < /dev/null &'";
-        if (!adb_shell(cmd, out, 6000)) return false;
-        Sleep(2500); // Give app_process time to bind 53516.
-        return adb_forward("tcp:" + std::to_string(kDroidCastPort), "tcp:" + std::to_string(kDroidCastPort));
-    }
-
-    // ---- minitouch helpers ---------------------------------------------
-
-    bool push_minitouch_binary()
-    {
-        adb_shell("pkill -f MaaFastcap-minitouch");
-        if (!push_resource(IDR_MINITOUCH_BIN, kMinitouchRemote)) return false;
-        adb_shell("chmod 755 " + std::string(kMinitouchRemote));
-        return true;
-    }
-
-    bool start_minitouch_service()
-    {
-        std::string out;
-        std::string cmd = std::string("setsid sh -c 'nohup ") + kMinitouchRemote +
-                          " -d 0 > /data/local/tmp/MaaFastcap-minitouch.log 2>&1 < /dev/null &'";
-        if (!adb_shell(cmd, out, 6000)) return false;
-        Sleep(1200);
-        // Forward a localhost TCP port to the minitouch abstract socket.
-        return adb_forward("tcp:" + std::to_string(kMinitouchLocalPort), "localabstract:minitouch");
-    }
-
-    bool ensure_minitouch_sock()
-    {
-        if (m_minitouch_sock != INVALID_SOCKET) {
-            // Send a no-op "c\n" to verify the link.
-            static const char probe[] = "c\n";
-            if (send_all(m_minitouch_sock, probe, sizeof(probe) - 1)) return true;
-            closesocket(m_minitouch_sock);
-            m_minitouch_sock = INVALID_SOCKET;
+        // Best-effort local log next to MAA.exe (maa_fastcap.log). Never fatal.
+        FILE* f = nullptr;
+        if (fopen_s(&f, "maa_fastcap.log", "a") == 0) {
+            fprintf(f, "[%llu] %s\n", (unsigned long long)GetTickCount64(), msg.c_str());
+            fclose(f);
         }
-        SOCKET s = connect_tcp("127.0.0.1", kMinitouchLocalPort, kMinitouchConnectTimeoutMs);
+    }
+
+    // `adb connect` if this is a host:port wireless device that is not yet in
+    // `adb devices`. MAA does NOT pre-connect for ControlUnit plugins — the
+    // official unit does this internally. Without it every `-s <serial>`
+    // command below fails instantly (~90ms connect failures in MAA logs).
+    bool ensure_attached()
+    {
+        if (m_serial.find(':') == std::string::npos) {
+            return true; // plain USB serial: assumed attached
+        }
+        // List devices WITHOUT -s: a not-yet-attached serial makes a
+        // filtered `devices` invocation error out.
+        SpawnResult r;
+        std::ostringstream cmd;
+        cmd << quote_arg(m_adb) << " devices";
+        if (!spawn_capture(cmd.str(), r, 4000)) { diag("adb devices spawn failed"); return false; }
+        if (r.out.find(m_serial) != std::string::npos) return true;
+
+        cmd.str(""); cmd.clear();
+        cmd << quote_arg(m_adb) << " connect " << quote_arg(m_serial);
+        SpawnResult c;
+        if (!spawn_capture(cmd.str(), c, 8000)) { diag("adb connect spawn failed"); return false; }
+        diag("adb connect rc=" + std::to_string(c.exit_code) + " out=" + c.out);
+        return c.exit_code == 0 && c.out.find("connected") != std::string::npos;
+    }
+
+    bool tcp_probe(int port, int timeout_ms)
+    {
+        SOCKET s = connect_tcp("127.0.0.1", port, timeout_ms);
         if (s == INVALID_SOCKET) return false;
-        // Probe banner: minitouch may send "$ <pid>\n" first.
-        std::string banner;
-        recv_until(s, banner, "\n", 500);
-        // Version negotiation.
-        std::string v = "v 1\n";
-        send_all(s, v.data(), v.size());
-        std::string ver;
-        if (recv_until(s, ver, "\n", 1500) < 0) { closesocket(s); return false; }
-        // Declare display size.
-        std::string d = "d " + std::to_string(kDisplayW) + " " +
-                        std::to_string(kDisplayH) + " 0\n";
-        send_all(s, d.data(), d.size());
-        m_minitouch_sock = s;
+        closesocket(s);
         return true;
     }
 
-    void teardown()
+    // Make sure the DroidCast HTTP service is up and forwarded. Fast path:
+    // if the local port already answers, do nothing (keeps the existing
+    // MediaProjection session alive across MAA reconnects).
+    bool ensure_droidcast()
     {
-        std::lock_guard<std::mutex> lk(m_touch_mu);
-        if (m_minitouch_sock != INVALID_SOCKET) {
-            closesocket(m_minitouch_sock);
-            m_minitouch_sock = INVALID_SOCKET;
+        if (tcp_probe(kDroidCastPort, 300)) return true;
+
+        // Kill any stale instance, stage the APK, (re)start, forward, wait.
+        adb_shell("pkill -f com.rayworks.droidcast.Main");
+        if (!push_resource(IDR_DROIDCAST_APK, kDroidCastApkRemote)) {
+            diag("push droidcast apk failed");
+            return false;
         }
+        std::string out;
+        std::string cmd = std::string("setsid sh -c 'CLASSPATH=") + kDroidCastApkRemote +
+            " nohup app_process /system/bin com.rayworks.droidcast.Main " +
+            "> " + kDroidCastLogRemote + " 2>&1 < /dev/null &'";
+        if (!adb_shell(cmd, out, 6000)) {
+            diag("start droidcast failed: " + out);
+            return false;
+        }
+        if (!adb_forward("tcp:" + std::to_string(kDroidCastPort),
+                         "tcp:" + std::to_string(kDroidCastPort))) {
+            diag("adb forward droidcast failed");
+            return false;
+        }
+        // app_process needs a moment to bind 53516.
+        for (int i = 0; i < 24; ++i) {
+            if (tcp_probe(kDroidCastPort, 300)) return true;
+            Sleep(250);
+        }
+        diag("droidcast never answered on tcp:" + std::to_string(kDroidCastPort));
+        return false;
     }
+
+    void teardown() {}
 
     std::string m_adb;
     std::string m_serial;
     std::string m_uuid;
     bool m_connected = false;
-    SOCKET m_minitouch_sock = INVALID_SOCKET;
     std::mutex m_touch_mu;
+    // contact -> last (x, y) for synthesizing `input motionevent UP x y`.
+    std::map<int, std::pair<int, int>> m_contact_pos;
 };
 
 } // namespace (anonymous)
@@ -686,7 +694,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.0.0";
+    return "MaaFastcap-1.1.0";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
