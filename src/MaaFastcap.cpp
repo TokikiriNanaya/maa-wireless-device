@@ -661,8 +661,12 @@ private:
     std::mutex m_touch_mu;
 };
 
+} // namespace (anonymous)
+
 // ============================================================================
 // 5. C exports (MaaFramework ControlUnit ABI).
+//    NOTE: must stay OUTSIDE the anonymous namespace — functions there get
+//    internal linkage and would not be visible to GetProcAddress.
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
