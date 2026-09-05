@@ -97,6 +97,18 @@ constexpr int kDroidCastPort = 53516;
 constexpr int kDroidCastConnectTimeoutMs = 3000;
 constexpr int kJpegHttpTimeoutMs = 8000;
 
+// DroidCast resize semantics (verified on device): while the display is
+// landscape, a *portrait-written* request (width=720&height=1280) comes back
+// as a landscape 1280x720 frame — DroidCast maps the target onto the current
+// surface rotation. 1280x720 equals MAA's WindowWidthDefault/HeightDefault:
+// the smallest resolution ControlScaleProxy accepts AND the resolution MAA
+// templates were authored for, so recognition needs no rescale. Measured
+// ~94ms vs ~150ms for the native 2400x1080 capture at equal quality.
+constexpr int kRequestW = 720;  // URL parameter (portrait write)
+constexpr int kRequestH = 1280;
+constexpr int kOutW = 1280;     // landscape frame we hand to MAA
+constexpr int kOutH = 720;
+
 // Path where we stage DroidCast.apk on the device. Survives reconnects
 // until reboot.
 constexpr auto kDroidCastApkRemote = "/data/local/tmp/MaaFastcap-DroidCast.apk";
@@ -303,7 +315,8 @@ public:
         if (!ensure_droidcast()) { diag("droidcast not ready");  return false; }
         if (!request_uuid(m_uuid)) return false;
         m_connected = true;
-        diag("connect OK, serial=" + m_serial);
+        diag("connect OK, serial=" + m_serial + " out=1280x720 scale=" +
+             std::to_string((double)m_override_w / kOutW));
         return true;
     }
 
@@ -348,11 +361,13 @@ public:
         SOCKET sock = connect_tcp("127.0.0.1", kDroidCastPort, kDroidCastConnectTimeoutMs);
         if (sock == INVALID_SOCKET) return false;
 
-        // Ask for a JPEG at the display's native resolution (no fixed
-        // width/height): DroidCast then returns the untouched frame, which is
-        // what MAA's resolution-adaptive pipeline expects.
+        // Ask DroidCast to downscale to 1280x720 *on the device* (portrait
+        // write -> landscape 720p frame, see constants above). This cuts
+        // encode time + bytes on the wire vs the native 2400x1080 frame.
         const std::string req =
-            "GET /screenshot?format=jpeg&quality=85 HTTP/1.1\r\n"
+            "GET /screenshot?format=jpeg&width=" + std::to_string(kRequestW) +
+            "&height=" + std::to_string(kRequestH) +
+            "&quality=85 HTTP/1.1\r\n"
             "Host: localhost\r\nConnection: close\r\n\r\n";
 
         if (!send_all(sock, req.data(), req.size())) {
@@ -403,22 +418,23 @@ public:
             reinterpret_cast<const unsigned char*>(body.data()), (int)body.size(), &w, &h, &ch, 3);
         if (!rgb) return false;
 
-        // MAA (ControlScaleProxy) only accepts 16:9 *landscape* frames, so the
-        // output is always the override's (wide x tall) geometry, e.g. 1920x1080.
-        // DroidCast delivers the physical framebuffer: while the game is
-        // landscape that is 2400x1080 — the logical 16:9 UI stretched to panel
-        // width by SurfaceFlinger — which we squash back below. A portrait
-        // frame (h > w) means the device/game is not in landscape; the official
-        // channel fails there too (screencap returns 9:16 and ControlScaleProxy
-        // rejects it), so refuse with a hint instead of handing MAA a 9:16 image.
+        // MAA (ControlScaleProxy) only accepts 16:9 *landscape* frames, and
+        // the smallest one it takes is 1280x720 (WindowWidthDefault/Height).
+        // DroidCast already downscales on the device when asked (see the URL
+        // above); this block is a safety net for the rare case DroidCast
+        // ignores the params and returns the native frame (e.g. 2400x1080):
+        // squash it back into 1280x720 here. A portrait frame (h > w) means
+        // the device/game is not in landscape; the official channel fails
+        // there too (screencap returns 9:16 and ControlScaleProxy rejects
+        // it), so refuse with a hint instead of handing MAA a 9:16 image.
         if (h > w) {
             diag("portrait frame " + std::to_string(w) + "x" + std::to_string(h) +
                  "; hold the device landscape / enter an in-game landscape screen (MAA needs 16:9)");
             stbi_image_free(rgb);
             return false;
         }
-        int target_w = m_override_w;   // e.g. 1920 (wide)
-        int target_h = m_override_h;   // e.g. 1080 (tall)
+        int target_w = kOutW;   // 1280
+        int target_h = kOutH;   // 720
 
         image.create(target_h, target_w, CV_8UC3);
         uint8_t* dst = image.ptr<uint8_t>();
@@ -461,19 +477,36 @@ public:
     }
 
     // ---- touch via `adb shell input` ------------------------------------
+    //
+    // Coordinate spaces: MAA's ControlScaleProxy converts task coordinates
+    // into *our screencap Mat pixel space* (1280x720) before calling us, and
+    // the device's logical resolution is the wm-size override (1920x1080
+    // landscape after `wm size 1080x1920`). So every point handed to
+    // `adb shell input` must be scaled up by override/720p. The override
+    // ratio is 16:9 so a single uniform factor would do, but we scale each
+    // axis from its own pair to stay exact.
+    int dev_x(int x) const
+    {
+        return m_override_w ? (int)((long long)x * m_override_w / kOutW) : x;
+    }
+    int dev_y(int y) const
+    {
+        return m_override_h ? (int)((long long)y * m_override_h / kOutH) : y;
+    }
 
     bool click(int x, int y) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
         std::string out;
-        return adb_shell("input tap " + std::to_string(x) + " " + std::to_string(y), out);
+        return adb_shell("input tap " + std::to_string(dev_x(x)) + " " + std::to_string(dev_y(y)), out);
     }
 
     bool swipe(int x1, int y1, int x2, int y2, int duration) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
         std::ostringstream c;
-        c << "input swipe " << x1 << ' ' << y1 << ' ' << x2 << ' ' << y2 << ' ' << duration;
+        c << "input swipe " << dev_x(x1) << ' ' << dev_y(y1) << ' ' << dev_x(x2) << ' ' << dev_y(y2)
+          << ' ' << duration;
         std::string out;
         return adb_shell(c.str(), out);
     }
@@ -484,16 +517,16 @@ public:
     bool touch_down(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        m_contact_pos[contact] = { x, y };
+        m_contact_pos[contact] = { dev_x(x), dev_y(y) };
         std::string out;
-        return adb_shell("input motionevent DOWN " + std::to_string(x) + " " + std::to_string(y), out);
+        return adb_shell("input motionevent DOWN " + std::to_string(dev_x(x)) + " " + std::to_string(dev_y(y)), out);
     }
     bool touch_move(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        m_contact_pos[contact] = { x, y };
+        m_contact_pos[contact] = { dev_x(x), dev_y(y) };
         std::string out;
-        return adb_shell("input motionevent MOVE " + std::to_string(x) + " " + std::to_string(y), out);
+        return adb_shell("input motionevent MOVE " + std::to_string(dev_x(x)) + " " + std::to_string(dev_y(y)), out);
     }
     bool touch_up(int contact) override
     {
@@ -812,7 +845,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.4.0";
+    return "MaaFastcap-1.5.0";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
