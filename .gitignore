@@ -23,3 +23,5 @@ ARM64/
 # OS
 .DS_Store
 Thumbs.db
+# Downloaded CI artefacts
+/dist/
