@@ -61,7 +61,6 @@ jobs:
           Copy-Item externals/minitouch                out/minitouch-arm64-v8a
           # Sanity-check the import was emitted.
           dumpbin /EXPORTS out/MaaAdbControlUnit.dll | Select-String "MaaAdbControlUnit"
-        shell: cmd
 
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
