@@ -531,7 +531,7 @@ private:
     // onto the device by writing it to a temp file and `adb push`ing it.
     bool push_resource(int resid, const std::string& remote)
     {
-        HRSRC hr = FindResourceW(nullptr, MAKEINTRESOURCEW(resid), RT_RCDATA);
+        HRSRC hr = FindResourceA(nullptr, MAKEINTRESOURCEA(resid), RT_RCDATA);
         if (!hr) {
             OutputDebugStringA("[MaaFastcap] RCDATA resource not found\n");
             return false;
