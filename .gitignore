@@ -1,0 +1,25 @@
+# Build artefacts
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+!externals/opencv_world4_maa.lib
+*.deps.json
+
+# IDE
+.vs/
+.idea/
+*.user
+CMakeUserPresets.json
+x64/
+Win32/
+ARM64/
+
+# Generated import libs we *do* commit are explicitly whitelisted above.
+
+# OS
+.DS_Store
+Thumbs.db

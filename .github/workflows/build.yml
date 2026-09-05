@@ -1,0 +1,76 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+# Avoid billable concurrency; one build at a time is plenty for this size.
+concurrency:
+  group: maa-fastcap-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Write-Host "VS install: $vs"
+          Write-Host "MSVC cl:"
+          & "$vs\VC\Tools\MSVC\$(Get-ChildItem "$vs\VC\Tools\MSVC" | Select-Object -Last 1 -ExpandProperty Name)\bin\Hostx64\x64\cl.exe" 2>/dev/null | Select-Object -First 1
+
+      - name: Setup MSVC environment
+        id: msvc
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Fetch OpenCV headers (core + imgproc + imgcodecs)
+        run: ./scripts/install_opencv.ps1
+
+      - name: Generate opencv_world4_maa import lib
+        # Rebuilds the import lib from the opencv_world4_maa.dll the user
+        # committed to externals/. Idempotent — skipped if up-to-date.
+        run: ./scripts/build_import_lib.ps1
+
+      - name: Configure (CMake)
+        run: |
+          cmake -S . -B build `
+            -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Stage artefacts
+        run: |
+          New-Item -ItemType Directory -Force -Path out
+          Copy-Item build/Release/MaaAdbControlUnit.dll out/
+          Copy-Item externals/opencv_world4_maa.dll   out/
+          Copy-Item externals/DroidCast-debug-1.3.0.apk out/DroidCast-debug.apk
+          Copy-Item externals/minitouch                out/minitouch-arm64-v8a
+          # Sanity-check the import was emitted.
+          dumpbin /EXPORTS out/MaaAdbControlUnit.dll | Select-String "MaaAdbControlUnit"
+        shell: cmd
+
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: maa-fastcap-bundle
+          path: |
+            out/MaaAdbControlUnit.dll
+            out/opencv_world4_maa.dll
+            out/DroidCast-debug.apk
+            out/minitouch-arm64-v8a
+          if-no-files-found: error
+          retention-days: 14
