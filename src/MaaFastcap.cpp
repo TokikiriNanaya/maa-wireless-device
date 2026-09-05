@@ -284,7 +284,7 @@ public:
     {
         if (!wsa().ok()) { diag("wsa init failed"); return false; }
         if (!ensure_attached())  { diag("device not attached"); return false; }
-        if (!parse_wm_size_override()) { diag("no 16:9 wm size override; see MAA docs device/android.html#更改分辨率"); return false; }
+        if (!parse_wm_size_override()) { diag("no valid 16:9 wm size override; run `adb shell wm size 1080x1920` first"); return false; }
         if (!ensure_droidcast()) { diag("droidcast not ready");  return false; }
         if (!request_uuid(m_uuid)) return false;
         m_connected = true;
@@ -388,27 +388,22 @@ public:
             reinterpret_cast<const unsigned char*>(body.data()), (int)body.size(), &w, &h, &ch, 3);
         if (!rgb) return false;
 
-        // Decide the target (logical) resolution. m_override_w/h are the natural
-        // dimensions; the device is currently rotated so the wider axis may be
-        // override_h. We then non-uniform-resize the physical frame into that
-        // logical geometry, which both:
-        //   (a) passes MAA's 16:9 ControlScaleProxy check, and
-        //   (b) cancels out the SurfaceFlinger stretch so click coordinates from
-        //       MAA's scaled (logical) space line up with `adb input` on the phone.
-        //
-        // We avoid cv::resize / cv::cvtColor on purpose — both live in opencv
-        // imgproc which our import-lib generator occasionally fails to ship
-        // (LNK2019). Rolling our own nearest-neighbour scale + a single
-        // byte swap per pixel is fast (a few ms per frame) and lets us keep
-        // the dependency surface to cv::Mat only.
-        int target_w, target_h;
-        if (w >= h) {
-            target_w = m_override_h;
-            target_h = m_override_w;
-        } else {
-            target_w = m_override_w;
-            target_h = m_override_h;
+        // MAA (ControlScaleProxy) only accepts 16:9 *landscape* frames, so the
+        // output is always the override's (wide x tall) geometry, e.g. 1920x1080.
+        // DroidCast delivers the physical framebuffer: while the game is
+        // landscape that is 2400x1080 — the logical 16:9 UI stretched to panel
+        // width by SurfaceFlinger — which we squash back below. A portrait
+        // frame (h > w) means the device/game is not in landscape; the official
+        // channel fails there too (screencap returns 9:16 and ControlScaleProxy
+        // rejects it), so refuse with a hint instead of handing MAA a 9:16 image.
+        if (h > w) {
+            diag("portrait frame " + std::to_string(w) + "x" + std::to_string(h) +
+                 "; hold the device landscape / enter an in-game landscape screen (MAA needs 16:9)");
+            stbi_image_free(rgb);
+            return false;
         }
+        int target_w = m_override_w;   // e.g. 1920 (wide)
+        int target_h = m_override_h;   // e.g. 1080 (tall)
 
         image.create(target_h, target_w, CV_8UC3);
         uint8_t* dst = image.ptr<uint8_t>();
@@ -746,15 +741,22 @@ private:
             diag("malformed Override size in `wm size`");
             return false;
         }
-        // Match ControlScaleProxy: ratio must equal 1280/720 within 1e-7.
+        // Match ControlScaleProxy: the effective (landscape) ratio must equal
+        // 1280/720 within 1e-7. `adb shell wm size WxH` is written in the
+        // device's natural (portrait) orientation, so the docs' canonical
+        // command is `wm size 1080x1920` — a 9:16 portrait write that becomes
+        // 16:9 once the landscape game occupies the display. Accept either
+        // write direction and normalise to (wide, tall).
         constexpr double kAllowedRatio = 1280.0 / 720.0;
-        double r = static_cast<double>(w) / static_cast<double>(h);
+        int wide = std::max(w, h);
+        int tall = std::min(w, h);
+        double r = static_cast<double>(wide) / static_cast<double>(tall);
         if (std::fabs(r - kAllowedRatio) > 1e-7) {
             diag("override aspect ratio not 16:9; got " + std::to_string(w) + "x" + std::to_string(h));
             return false;
         }
-        m_override_w = w;
-        m_override_h = h;
+        m_override_w = wide;
+        m_override_h = tall;
         diag("wm size override: " + std::to_string(w) + "x" + std::to_string(h));
         return true;
     }
@@ -787,7 +789,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.2.0";
+    return "MaaFastcap-1.3.0";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
