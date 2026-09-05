@@ -12,7 +12,8 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"  // bundled in externals/
 
-#include <opencv2/core/mat.hpp>  // resolved via -I externals/opencv/include/
+#include <opencv2/core/mat.hpp>     // resolved via -I externals/opencv/include/
+#include <opencv2/imgproc.hpp>      // cv::resize (non-uniform scale to logical)
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -283,6 +285,7 @@ public:
     {
         if (!wsa().ok()) { diag("wsa init failed"); return false; }
         if (!ensure_attached())  { diag("device not attached"); return false; }
+        if (!parse_wm_size_override()) { diag("no 16:9 wm size override; see MAA docs device/android.html#更改分辨率"); return false; }
         if (!ensure_droidcast()) { diag("droidcast not ready");  return false; }
         if (!request_uuid(m_uuid)) return false;
         m_connected = true;
@@ -386,19 +389,34 @@ public:
             reinterpret_cast<const unsigned char*>(body.data()), (int)body.size(), &w, &h, &ch, 3);
         if (!rgb) return false;
 
-        // Fill cv::Mat as BGR (OpenCV default). stb gives RGB.
-        image.create(h, w, CV_8UC3);
-        uint8_t* dst = image.ptr<uint8_t>();
-        const size_t npix = (size_t)w * (size_t)h;
-        for (size_t i = 0; i < npix; ++i) {
-            uint8_t r = rgb[i*3 + 0];
-            uint8_t g = rgb[i*3 + 1];
-            uint8_t b = rgb[i*3 + 2];
-            dst[i*3 + 0] = b;
-            dst[i*3 + 1] = g;
-            dst[i*3 + 2] = r;
+        cv::Mat rgb_phys(h, w, CV_8UC3, rgb);
+
+        // Decide the target (logical) resolution. m_override_w/h are the natural
+        // dimensions; the device is currently rotated so the wider axis may be
+        // override_h. We then non-uniform-resize the physical frame into that
+        // logical geometry, which both:
+        //   (a) passes MAA's 16:9 ControlScaleProxy check, and
+        //   (b) cancels out the SurfaceFlinger stretch so click coordinates from
+        //       MAA's scaled (logical) space line up with `adb input` on the phone.
+        int target_w, target_h;
+        if (w >= h) {
+            target_w = m_override_h;
+            target_h = m_override_w;
+        } else {
+            target_w = m_override_w;
+            target_h = m_override_h;
+        }
+
+        cv::Mat bgr;
+        if (w == target_w && h == target_h) {
+            cv::cvtColor(rgb_phys, bgr, cv::COLOR_RGB2BGR);
+        } else {
+            cv::Mat resized;
+            cv::resize(rgb_phys, resized, cv::Size(target_w, target_h), 0, 0, cv::INTER_AREA);
+            cv::cvtColor(resized, bgr, cv::COLOR_RGB2BGR);
         }
         stbi_image_free(rgb);
+        image = std::move(bgr);
         return !image.empty();
     }
 
@@ -674,12 +692,57 @@ private:
         return false;
     }
 
+    // Read `adb shell wm size` and extract an "Override size: WxH" line. The
+    // override sets the logical-natural display dimensions that MAA's docs
+    // (device/android.html#更改分辨率) ask users to apply for non-16:9 phones.
+    // Returns true and populates m_override_w/h on success; rejects anything
+    // whose aspect ratio isn't ~16:9 with the same tolerance as MAA's
+    // ControlScaleProxy (|w/h - 16/9| > 1e-7).
+    bool parse_wm_size_override()
+    {
+        std::string out;
+        if (!adb_shell("wm size", out, 3000)) {
+            diag("`adb shell wm size` failed");
+            return false;
+        }
+        int w = 0, h = 0;
+        const std::string marker = "Override size: ";
+        size_t pos = out.find(marker);
+        if (pos == std::string::npos) {
+            diag("no Override size in `wm size`; run `adb shell wm size 1080x1920`");
+            return false;
+        }
+        if (std::sscanf(out.c_str() + pos + marker.size(), "%dx%d", &w, &h) != 2 || w <= 0 || h <= 0) {
+            diag("malformed Override size in `wm size`");
+            return false;
+        }
+        // Match ControlScaleProxy: ratio must equal 1280/720 within 1e-7.
+        constexpr double kAllowedRatio = 1280.0 / 720.0;
+        double r = static_cast<double>(w) / static_cast<double>(h);
+        if (std::fabs(r - kAllowedRatio) > 1e-7) {
+            diag("override aspect ratio not 16:9; got " + std::to_string(w) + "x" + std::to_string(h));
+            return false;
+        }
+        m_override_w = w;
+        m_override_h = h;
+        diag("wm size override: " + std::to_string(w) + "x" + std::to_string(h));
+        return true;
+    }
+
     void teardown() {}
 
     std::string m_adb;
     std::string m_serial;
     std::string m_uuid;
     bool m_connected = false;
+    // Logical-natural display size set by `adb shell wm size <W>x<H>` (e.g. 1080x1920).
+    // MAA's ControlScaleProxy rejects any screencap whose aspect ratio is not 16:9,
+    // and the official docs (device/android.html#更改分辨率) instruct users to override
+    // wm size for non-16:9 phones. DroidCast's MediaProjection captures the real display
+    // (physical, after SurfaceFlinger stretch), so we cache the override here at connect
+    // time and non-uniform-resize every frame back into that logical geometry.
+    int m_override_w = 0;
+    int m_override_h = 0;
     std::mutex m_touch_mu;
     // contact -> last (x, y) for synthesizing `input motionevent UP x y`.
     std::map<int, std::pair<int, int>> m_contact_pos;
@@ -694,7 +757,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.1.0";
+    return "MaaFastcap-1.2.0";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
