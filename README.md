@@ -7,8 +7,9 @@
 MAA 的 Core 会按名加载它。这是最小侵入面的扩展点，升级后被官方 dll
 覆盖只需再拷一次即可回滚。
 
-**设备端截图/触控服务（DroidCast APK + minitouch 二进制）已嵌入到 DLL 内部**，
-所以你只需要拷一个 dll 过去，不需要再 push APK / minitouch。
+**设备端截图/触控服务（DroidCast APK + minitouch 二进制）以 Win32 RCDATA
+资源嵌入到 DLL 内部**（`src/resources.rc.in`，rc.exe 编译），所以你只需要
+拷一个 dll 过去，不需要再 push APK / minitouch。
 
 ---
 
@@ -35,16 +36,15 @@ maa_fastcap/
 ├── CMakeLists.txt
 ├── .gitignore
 ├── src/
-│   ├── MaaFastcap.cpp        ← DLL 唯一源文件
-│   └── resources_data.h      ← 嵌入资源声明（APK + minitouch 字节数组）
+│   ├── MaaFastcap.cpp        ← DLL 源文件
+│   └── resources.rc.in       ← RCDATA 模板（configure_file 生成 resources.rc，嵌入 APK/minitouch）
 ├── scripts/
-│   ├── embed_resources.py    ← 把 APK/minitouch 嵌进 resources_data.cpp
-│   ├── install_opencv.ps1    ← 一次：拉 opencv 4.x 的 core/imgproc/imgcodecs headers
+│   ├── install_opencv.ps1    ← 一次：拉 opencv 4.x 的 core/imgproc/imgcodecs headers（并合成 opencv_modules.hpp）
 │   ├── build_import_lib.ps1  ← 从客户端 opencv_world4_maa.dll 生成 .lib
 │   ├── build_local.ps1       ← 本地构建（需要 VS + C++ 桌面工作负载）
 │   └── install.ps1           ← 部署 DLL 到客户端
 ├── externals/
-│   ├── opencv_world4_maa.dll ← 你从 MAA 客户端根目录拷过来
+│   ├── opencv_world4_maa.dll ← 你从 MAA 客户端根目录拷过来（~13 MB）
 │   ├── DroidCast-debug-1.3.0.apk  ← 嵌入（打包后用户不必感知）
 │   ├── minitouch (arm64-v8a)     ← 嵌入（打包后用户不必感知）
 │   └── stb_image.h                 ← 单头 JPEG 解码器
@@ -67,7 +67,7 @@ maa_fastcap/
    ```
 3. 从你 MAA 客户端根目录（例如 `E:\MAA\Arknights\opencv_world4_maa.dll`）
    拷一份 `opencv_world4_maa.dll` 到本仓库 `externals/` 下并提交。
-   （文件 ~30 MB，可以直接 git commit，也可以用 Git LFS / Release Asset 二选一。）
+   （文件 ~13 MB，可以直接 git commit，也可以用 Git LFS / Release Asset 二选一。）
 4. 推一次（workflow 会自动跑）或在 GitHub Actions 页面手动 `Run workflow`。
 5. 在 Actions → 对应 run → Artifacts → 下载 `maa-fastcap-bundle`，里面有：
    - `MaaAdbControlUnit.dll`  ← 这个是唯一要拷贝到客户端的
