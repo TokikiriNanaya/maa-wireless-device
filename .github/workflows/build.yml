@@ -27,7 +27,7 @@ jobs:
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           Write-Host "VS install: $vs"
           Write-Host "MSVC cl:"
-          & "$vs\VC\Tools\MSVC\$(Get-ChildItem "$vs\VC\Tools\MSVC" | Select-Object -Last 1 -ExpandProperty Name)\bin\Hostx64\x64\cl.exe" 2>/dev/null | Select-Object -First 1
+          & "$vs\VC\Tools\MSVC\$(Get-ChildItem "$vs\VC\Tools\MSVC" | Select-Object -Last 1 -ExpandProperty Name)\bin\Hostx64\x64\cl.exe" 2>$null | Select-Object -First 1
 
       - name: Setup MSVC environment
         id: msvc
