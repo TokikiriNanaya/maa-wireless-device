@@ -516,6 +516,14 @@ private:
         return r.exit_code == 0;
     }
 
+    // Convenience overload for fire-and-forget shell commands whose output we
+    // don't need (e.g. pkill / chmod).
+    bool adb_shell(const std::string& remote_cmd)
+    {
+        std::string discard;
+        return adb_shell(remote_cmd, discard);
+    }
+
     bool push_embedded(const uint8_t* data, size_t size, const std::string& remote)
     {
         wchar_t tmpdir[MAX_PATH] = { 0 };
@@ -567,7 +575,7 @@ private:
     bool push_droidcast_apk()
     {
         // Kill any prior instance.
-        adb_shell("pkill -f com.rayworks.droidcast.Main", std::string{});
+        adb_shell("pkill -f com.rayworks.droidcast.Main");
         return push_embedded(maa_fastcap::kDroidCastApk,
                              maa_fastcap::kDroidCastApkSize,
                              kDroidCastApkRemote);
@@ -590,11 +598,11 @@ private:
 
     bool push_minitouch_binary()
     {
-        adb_shell("pkill -f MaaFastcap-minitouch", std::string{});
+        adb_shell("pkill -f MaaFastcap-minitouch");
         if (!push_embedded(maa_fastcap::kMinitouchBin,
                            maa_fastcap::kMinitouchBinSize,
                            kMinitouchRemote)) return false;
-        adb_shell("chmod 755 " + std::string(kMinitouchRemote), std::string{});
+        adb_shell("chmod 755 " + std::string(kMinitouchRemote));
         return true;
     }
 
