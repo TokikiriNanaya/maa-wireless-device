@@ -578,15 +578,26 @@ private:
     // writing it to a temp file and `adb push`ing it.
     bool push_resource(int resid, const std::string& remote)
     {
-        HRSRC hr = FindResourceA(nullptr, MAKEINTRESOURCEA(resid), RT_RCDATA);
+        // CRITICAL: FindResource with a null hModule looks in the *caller's*
+        // module (MAA.exe) — our RCDATA lives in this DLL, so we must pass our
+        // own HMODULE. Resolve it from the address of a function in this file.
+        HMODULE hSelf = nullptr;
+        if (!GetModuleHandleExA(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCSTR>(&push_resource), &hSelf) ||
+            !hSelf) {
+            OutputDebugStringA("[MaaFastcap] GetModuleHandleEx failed\n");
+            return false;
+        }
+        HRSRC hr = FindResourceA(hSelf, MAKEINTRESOURCEA(resid), RT_RCDATA);
         if (!hr) {
             OutputDebugStringA("[MaaFastcap] RCDATA resource not found\n");
             return false;
         }
-        HGLOBAL hg = LoadResource(nullptr, hr);
+        HGLOBAL hg = LoadResource(hSelf, hr);
         if (!hg) return false;
         const uint8_t* data = static_cast<const uint8_t*>(LockResource(hg));
-        DWORD size = SizeofResource(nullptr, hr);
+        DWORD size = SizeofResource(hSelf, hr);
         if (!data || size == 0) return false;
         return push_embedded(data, size, remote);
     }
@@ -789,7 +800,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.3.0";
+    return "MaaFastcap-1.4.0";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
