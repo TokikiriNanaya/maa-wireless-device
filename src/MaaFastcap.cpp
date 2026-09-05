@@ -102,6 +102,21 @@ constexpr int kJpegHttpTimeoutMs = 8000;
 constexpr auto kDroidCastApkRemote = "/data/local/tmp/MaaFastcap-DroidCast.apk";
 constexpr auto kDroidCastLogRemote = "/data/local/tmp/MaaFastcap-droidcast.log";
 
+// HMODULE of this DLL. FindResource must receive *our* module handle —
+// nullptr would look in the caller (MAA.exe), which never finds our RCDATA.
+// Resolved from the address of a free function in this translation unit.
+HMODULE self_module()
+{
+    static HMODULE h = [] {
+        HMODULE m = nullptr;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&self_module), &m);
+        return m;
+    }();
+    return h;
+}
+
 // ============================================================================
 // 3. Plumbing: spawn adb.exe, socket helpers, time.
 // ============================================================================
@@ -579,14 +594,11 @@ private:
     bool push_resource(int resid, const std::string& remote)
     {
         // CRITICAL: FindResource with a null hModule looks in the *caller's*
-        // module (MAA.exe) — our RCDATA lives in this DLL, so we must pass our
-        // own HMODULE. Resolve it from the address of a function in this file.
-        HMODULE hSelf = nullptr;
-        if (!GetModuleHandleExA(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCSTR>(&push_resource), &hSelf) ||
-            !hSelf) {
-            OutputDebugStringA("[MaaFastcap] GetModuleHandleEx failed\n");
+        // module (MAA.exe) — our RCDATA lives in this DLL. Pass our own
+        // HMODULE (see self_module() above).
+        HMODULE hSelf = self_module();
+        if (!hSelf) {
+            OutputDebugStringA("[MaaFastcap] self_module() failed\n");
             return false;
         }
         HRSRC hr = FindResourceA(hSelf, MAKEINTRESOURCEA(resid), RT_RCDATA);
