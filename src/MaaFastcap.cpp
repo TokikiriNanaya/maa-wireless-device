@@ -12,8 +12,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"  // bundled in externals/
 
-#include <opencv2/core/mat.hpp>     // resolved via -I externals/opencv/include/
-#include <opencv2/imgproc.hpp>      // cv::resize (non-uniform scale to logical)
+#include <opencv2/core/mat.hpp>     // cv::Mat only — we hand-roll resize/swap.
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -389,8 +388,6 @@ public:
             reinterpret_cast<const unsigned char*>(body.data()), (int)body.size(), &w, &h, &ch, 3);
         if (!rgb) return false;
 
-        cv::Mat rgb_phys(h, w, CV_8UC3, rgb);
-
         // Decide the target (logical) resolution. m_override_w/h are the natural
         // dimensions; the device is currently rotated so the wider axis may be
         // override_h. We then non-uniform-resize the physical frame into that
@@ -398,6 +395,12 @@ public:
         //   (a) passes MAA's 16:9 ControlScaleProxy check, and
         //   (b) cancels out the SurfaceFlinger stretch so click coordinates from
         //       MAA's scaled (logical) space line up with `adb input` on the phone.
+        //
+        // We avoid cv::resize / cv::cvtColor on purpose — both live in opencv
+        // imgproc which our import-lib generator occasionally fails to ship
+        // (LNK2019). Rolling our own nearest-neighbour scale + a single
+        // byte swap per pixel is fast (a few ms per frame) and lets us keep
+        // the dependency surface to cv::Mat only.
         int target_w, target_h;
         if (w >= h) {
             target_w = m_override_h;
@@ -407,16 +410,43 @@ public:
             target_h = m_override_h;
         }
 
-        cv::Mat bgr;
-        if (w == target_w && h == target_h) {
-            cv::cvtColor(rgb_phys, bgr, cv::COLOR_RGB2BGR);
-        } else {
-            cv::Mat resized;
-            cv::resize(rgb_phys, resized, cv::Size(target_w, target_h), 0, 0, cv::INTER_AREA);
-            cv::cvtColor(resized, bgr, cv::COLOR_RGB2BGR);
+        image.create(target_h, target_w, CV_8UC3);
+        uint8_t* dst = image.ptr<uint8_t>();
+
+        if (target_w == w && target_h == h) {
+            // Same size — just swap R<->B per pixel.
+            const size_t npix = (size_t)w * (size_t)h;
+            for (size_t i = 0; i < npix; ++i) {
+                uint8_t r = rgb[i*3 + 0];
+                uint8_t g = rgb[i*3 + 1];
+                uint8_t b = rgb[i*3 + 2];
+                dst[i*3 + 0] = b;
+                dst[i*3 + 1] = g;
+                dst[i*3 + 2] = r;
+            }
         }
+        else {
+            // Pre-compute source-pixel maps so the inner loop is a single
+            // dependent load + 3 byte writes.
+            std::vector<int> row_map(target_h);
+            std::vector<int> col_map(target_w);
+            for (int y = 0; y < target_h; ++y) row_map[y] = (int)((long long)y * h / target_h);
+            for (int x = 0; x < target_w; ++x) col_map[x] = (int)((long long)x * w / target_w);
+
+            for (int y = 0; y < target_h; ++y) {
+                const uint8_t* src_row = rgb + (size_t)row_map[y] * w * 3;
+                uint8_t* dst_row = dst + (size_t)y * target_w * 3;
+                for (int x = 0; x < target_w; ++x) {
+                    const uint8_t* s = src_row + (size_t)col_map[x] * 3;
+                    uint8_t* d = dst_row + (size_t)x * 3;
+                    d[0] = s[2]; // B
+                    d[1] = s[1]; // G
+                    d[2] = s[0]; // R
+                }
+            }
+        }
+
         stbi_image_free(rgb);
-        image = std::move(bgr);
         return !image.empty();
     }
 
