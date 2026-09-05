@@ -25,3 +25,5 @@ ARM64/
 Thumbs.db
 # Downloaded CI artefacts
 /dist/
+/dist_new/
+/dist_new.zip

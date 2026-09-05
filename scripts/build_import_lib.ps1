@@ -9,7 +9,8 @@
 param(
     [string]$DllPath = (Join-Path $PSScriptRoot '..\externals\opencv_world4_maa.dll'),
     [string]$LibPath = (Join-Path $PSScriptRoot '..\externals\opencv_world4_maa.lib'),
-    [string]$DefPath = (Join-Path $PSScriptRoot '..\externals\opencv_world4_maa.def')
+    [string]$DefPath = (Join-Path $PSScriptRoot '..\externals\opencv_world4_maa.def'),
+    [switch]$Force = $false
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,11 +19,16 @@ if (-not (Test-Path $DllPath)) {
     throw "DLL not found: $DllPath. Copy opencv_world4_maa.dll from the MAA client root (e.g. E:\MAA\Arknights\opencv_world4_maa.dll) into externals/ first."
 }
 
-# Skip if already up-to-date.
+# Skip if already up-to-date (unless -Force).
 $dst = Get-Item $LibPath -ErrorAction SilentlyContinue
-if ($dst -and $dst.LastWriteTime -gt (Get-Item $DllPath).LastWriteTime) {
+if (-not $Force -and $dst -and $dst.LastWriteTime -gt (Get-Item $DllPath).LastWriteTime) {
     Write-Host "Import lib up-to-date, skipping: $LibPath"
     exit 0
+}
+if ($Force) {
+    Write-Host "-Force set: regenerating import lib regardless of mtime."
+    Remove-Item $LibPath -ErrorAction SilentlyContinue
+    Remove-Item $DefPath -ErrorAction SilentlyContinue
 }
 
 # Find dumpbin + lib from a recent Visual Studio.

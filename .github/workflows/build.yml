@@ -40,8 +40,11 @@ jobs:
 
       - name: Generate opencv_world4_maa import lib
         # Rebuilds the import lib from the opencv_world4_maa.dll the user
-        # committed to externals/. Idempotent — skipped if up-to-date.
-        run: ./scripts/build_import_lib.ps1
+        # committed to externals/. -Force because the symbol table is large
+        # (the .def parser occasionally misses wrapped mangled names on long
+        # cv::cvtColor / cv::resize style symbols and the cached .lib becomes
+        # incomplete, causing LNK2019 after adding imgproc calls).
+        run: ./scripts/build_import_lib.ps1 -Force
 
       - name: Configure (CMake)
         run: |
