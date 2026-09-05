@@ -19,20 +19,26 @@ endif()
 
 # Embed the on-device binaries (DroidCast APK + minitouch) into the DLL so
 # the output is self-contained — no need to ship these next to MaaCore.
-# The generated .cpp goes into the build tree (standard CMake practice for
-# generated sources; writing into the source tree confuses the VS generator).
+# The generated .cpp goes into the build tree and is produced at CONFIGURE
+# time. (A custom build command is fragile under the VS generator — MSBuild
+# occasionally "succeeds" without running it. The inputs are committed
+# binaries that never change between builds, so configure-time generation is
+# strictly simpler.)
 set(GEN_RESOURCES_CPP "${CMAKE_CURRENT_BINARY_DIR}/resources_data.cpp")
-add_custom_command(
-    OUTPUT  "${GEN_RESOURCES_CPP}"
+execute_process(
     COMMAND "${Python_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/embed_resources.py"
             "${CMAKE_SOURCE_DIR}/externals/DroidCast-debug-1.3.0.apk"
             "${CMAKE_SOURCE_DIR}/externals/minitouch"
             "${GEN_RESOURCES_CPP}"
-    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/embed_resources.py"
-            "${CMAKE_SOURCE_DIR}/externals/DroidCast-debug-1.3.0.apk"
-            "${CMAKE_SOURCE_DIR}/externals/minitouch"
-    COMMENT "Embedding DroidCast APK + minitouch into the DLL"
-    VERBATIM
+    RESULT_VARIABLE _embed_result
+)
+if(NOT _embed_result EQUAL 0)
+    message(FATAL_ERROR "embed_resources.py failed (${_embed_result}) — see output above.")
+endif()
+
+set(MAABASE_SOURCES
+    src/MaaFastcap.cpp
+    "${GEN_RESOURCES_CPP}"   # generated
 )
 
 set(MAABASE_SOURCES
