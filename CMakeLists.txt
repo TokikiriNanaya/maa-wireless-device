@@ -19,12 +19,15 @@ endif()
 
 # Embed the on-device binaries (DroidCast APK + minitouch) into the DLL so
 # the output is self-contained — no need to ship these next to MaaCore.
+# The generated .cpp goes into the build tree (standard CMake practice for
+# generated sources; writing into the source tree confuses the VS generator).
+set(GEN_RESOURCES_CPP "${CMAKE_CURRENT_BINARY_DIR}/resources_data.cpp")
 add_custom_command(
-    OUTPUT  "${CMAKE_SOURCE_DIR}/src/resources_data.cpp"
+    OUTPUT  "${GEN_RESOURCES_CPP}"
     COMMAND "${Python_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/embed_resources.py"
             "${CMAKE_SOURCE_DIR}/externals/DroidCast-debug-1.3.0.apk"
             "${CMAKE_SOURCE_DIR}/externals/minitouch"
-            "${CMAKE_SOURCE_DIR}/src/resources_data.cpp"
+            "${GEN_RESOURCES_CPP}"
     DEPENDS "${CMAKE_SOURCE_DIR}/scripts/embed_resources.py"
             "${CMAKE_SOURCE_DIR}/externals/DroidCast-debug-1.3.0.apk"
             "${CMAKE_SOURCE_DIR}/externals/minitouch"
@@ -34,10 +37,14 @@ add_custom_command(
 
 set(MAABASE_SOURCES
     src/MaaFastcap.cpp
-    src/resources_data.cpp   # generated
+    "${GEN_RESOURCES_CPP}"   # generated
 )
 
 add_library(MaaFastcap SHARED ${MAABASE_SOURCES})
+
+# The generated hex-array file is ~25 MB of const data — no point optimising
+# it. Compiling it with /Od keeps the Release build fast.
+set_source_files_properties("${GEN_RESOURCES_CPP}" PROPERTIES COMPILE_OPTIONS "/Od")
 
 # Strip the default "lib" prefix; the DLL must be named exactly MaaAdbControlUnit.dll.
 set_target_properties(MaaFastcap PROPERTIES
@@ -71,7 +78,11 @@ else()
 endif()
 
 if(EXISTS "${OPENCV_INCLUDE}/opencv2/core/mat.hpp")
-    target_include_directories(MaaFastcap PRIVATE "${OPENCV_INCLUDE}")
+    target_include_directories(MaaFastcap PRIVATE
+        "${OPENCV_INCLUDE}"
+        "${CMAKE_SOURCE_DIR}/externals"   # stb_image.h
+        "${CMAKE_SOURCE_DIR}/src"         # resources_data.h (included by the generated cpp)
+    )
 else()
     message(WARNING
         "OpenCV headers missing at ${OPENCV_INCLUDE}.\n"
