@@ -244,7 +244,7 @@ linkage 无法 GetProcAddress）。
 
 ---
 
-## 7. 版本演进史（1.0.0 → 1.6.0）
+## 7. 版本演进史（1.0.0 → 1.6.2）
 
 | 版本 | 内容 | 结果 |
 |---|---|---|
@@ -255,6 +255,7 @@ linkage 无法 GetProcAddress）。
 | 1.4.0 | **修复 RCDATA 资源查找**（FindResource 传自模块 HMODULE） | **全链路打通，真机实测可用** |
 | 1.5.0 | DroidCast **设备端 720p 降采样**（URL width=720&height=1280），screencap 输出固定 1280x720；触控坐标 ×(override/720p) 换算 | 延迟中位数 ~178ms → **~112ms**（高负载段 ~100ms） |
 | 1.6.0 | 见下方「1.6.0 变更」 | 修复截图通道坏死不恢复 / 滑动甩飞 / 打开客户端必败 |
+| 1.6.2 | 见下方「1.6.2 变更」 | 修复横向翻页过头（分队第二页项半出屏/拖飞） |
 
 ### 1.6.0 变更（2026-09-06，真机三问题修复）
 
@@ -277,8 +278,22 @@ linkage 无法 GetProcAddress）。
      （实测得 `com.hypergryph.arknights/com.u8.sdk.U8UnityContext`）再 `am start -n`，
      解析失败兜底 `monkey -p <pkg> 1`。
 
-当前部署现场：`E:\MAA\Arknights\MaaAdbControlUnit.dll`（1.6.0）
-+ 备份链 `.official.bak` / `.1.0.0.bak` / … / `.1.5.0.bak`，
+### 1.6.2 变更（2026-09-06，补 extra 刹车）
+
+- 根因：唯一依赖"额外滑动"防拖飞的 MAA 任务正是**肉鸽分队翻页**
+  `Roguelike@SquadSlowlySwipeToTheRight`（`specialParams=[200,1,3,0]`，下标 1 即
+  `extra_swipe=true`）。官方实现（`AdbController.cpp` + `MaaFwAndroidNativeController.cpp`）：
+  主滑动 0.8 倍横向距离 + 结束后沿 `-y` 追加 100px 短程"刹车"滑动（L 形）再抬手，
+  抵消列表惯性。而 `MaaFwAdbController::swipe` 把 `extra_swipe` 标记为
+  `[[maybe_unused]]` 直接丢弃，GUI 也如实标注"MaaFwAdb 不支持额外滑动"。
+- 改：DLL `swipe()` 对**横向翻页型**滑动（|dx|>2|dy| 且 ≥2/5 屏宽——全库唯一
+  extra 任务 dx=-1160/dy=0 正是此形）自动复刻官方配方：
+  ① 横向距离 ×0.8（同 `adbSwipeXDistanceMultiplier`）；
+  ② motionevent 慢拖到终点后，MOVE 沿 `-y` 回拉 100px（按 override 高换算）再 UP。
+  纵向滚动与精确拖拽保持 1:1，不受影响（对应官方 Point 版 swipe 不修正的语义）。
+
+当前部署现场：`E:\MAA\Arknights\MaaAdbControlUnit.dll`（1.6.2）
++ 备份链 `.official.bak` / `.1.0.0.bak` / … / `.1.5.0.bak` / `.1.6.0.bak`，
 配 `maa-fastcap-startup.bat` / `maa-fastcap-finish.bat`。
 
 ---

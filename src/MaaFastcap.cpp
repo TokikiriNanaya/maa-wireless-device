@@ -108,6 +108,34 @@ constexpr int kSwipeStepDelayMs = 10;  // min sleep between steps
 constexpr int kSwipeDwellMs = 45;      // hold before UP to kill inertia
 constexpr int kSwipeFallbackMinMs = 300; // `input swipe` duration floor (old Androids)
 
+// Horizontal page-flip handling for shell-input backends, mirroring MAA's
+// ADB touch recipe (the only upstream task that needs it is the roguelike
+// squad list, `Roguelike@SquadSlowlySwipeToTheRight`, specialParams=[200,1,3,0]
+// where index 1 == extra_swipe=true — see ProcessTask.cpp special_params).
+//
+// MAA's GUI TouchModeTip says it verbatim:
+//   "ADB Input 的滑动容易拖飞，为此滑动速度会设置得非常慢，且滑动距离
+//    与其他模式不同… MaaFwAdb 不支持额外滑动，依赖额外滑动防止拖飞的
+//    页面在该模式下会拖飞。额外滑动是主滑动结束后沿垂直方向追加一小段
+//    的｢刹车｣滑动（轨迹类似拐 90° 的 L 形），用于抵消列表惯性。"
+//
+// Upstream implements this as:
+//  1) ControlScaleProxy::swipe(Rect,..) for ControllerType::Adb shortens the
+//     horizontal travel: rand_p2.x = rand_p1.x - int(x_dist * 0.8)
+//     ("同样的参数 ADB 总是划过头，糊点屎进来",
+//      adbSwipeXDistanceMultiplier defaults to 0.8). MaaFwAdb maps to
+//     ControllerType::MaaFwAdb, so this shrink never reaches us.
+//  2) AdbController::swipe then appends an "extra" braking swipe from the
+//     endpoint straight up the -y axis (x2,y2) -> (x2, y2 - 100) to kill the
+//     fling before the finger lifts ("adb有bug…额外做一个短程滑动，把之前的
+//     停下来"). MaaFwAdbController::swipe discards extra_swipe entirely.
+//
+// We reproduce BOTH on our side, but only for horizontal page flips
+// (|dx| dominant and large) so vertical scrolling / precise drags keep their
+// exact 1:1 travel like upstream's Point-based swipes.
+constexpr double kAdbSwipeXDistanceMultiplier = 0.8;
+constexpr int kExtraSwipeDistPx = 100; // upstream adb_extra_swipe_dist / minitouch_extra_swipe_dist (scaled-space px)
+
 // Screencap self-heal: rate-limit channel repairs so we don't hammer the
 // phone while it is genuinely unreachable.
 constexpr long long kRepairMinIntervalMs = 10000;
@@ -633,7 +661,25 @@ public:
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
         const int X1 = dev_x(x1), Y1 = dev_y(y1);
-        const int X2 = dev_x(x2), Y2 = dev_y(y2);
+        int X2 = dev_x(x2);
+        const int Y2 = dev_y(y2);
+
+        // Horizontal page-flip heuristics: dx dominant (>2x dy) and at least
+        // ~2/5 of the device width. Upstream only ever enables extra_swipe on
+        // the squad-list flip (dx=-1160, dy=0), so gating on shape keeps the
+        // L-brake away from vertical list scrolls and precise drags.
+        const long long dx = (long long)X2 - X1;
+        const long long dy = (long long)Y2 - Y1;
+        const long long dev_w = m_override_w ? m_override_w : kOutW;
+        const bool page_flip = std::llabs(dx) > 2 * std::llabs(dy) &&
+                               std::llabs(dx) >= dev_w * 2 / 5;
+
+        if (page_flip) {
+            // (1) upstream 0.8 shrink of the horizontal travel — keep the next
+            // page's leading item fully on screen instead of half off the edge.
+            X2 = X1 + (int)(dx * kAdbSwipeXDistanceMultiplier);
+        }
+
         const long long dist = std::max(std::llabs((long long)X2 - X1),
                                         std::llabs((long long)Y2 - Y1));
         if (dist == 0) {
@@ -660,17 +706,37 @@ public:
                 script << "; input motionevent MOVE " << sx << ' ' << sy;
             }
             script << "; sleep " << (kSwipeDwellMs / 1000.0);
-            script << "; input motionevent UP " << X2 << ' ' << Y2;
+            if (page_flip) {
+                // (2) upstream extra braking swipe: straight up the -y axis
+                // from the main endpoint (L-shape) so the last horizontal
+                // velocity is zero and the list cannot keep flinging past the
+                // page. End the UP on the brake endpoint like upstream does.
+                const int brake_dist = (int)((long long)kExtraSwipeDistPx * m_override_h / kOutH);
+                const int BY = std::max(0, Y2 - brake_dist);
+                script << "; input motionevent MOVE " << X2 << ' ' << BY;
+                script << "; sleep 0.012";
+                script << "; input motionevent UP " << X2 << ' ' << BY;
+            }
+            else {
+                script << "; input motionevent UP " << X2 << ' ' << Y2;
+            }
             return adb_shell(script.str(), out);
         }
 
         // Old Android without motionevent: single `input swipe`, but enforce a
         // duration floor so the gesture doesn't turn into an uncontrollable fling.
         int fallback_dur = std::max(dur, kSwipeFallbackMinMs);
-        return adb_shell("input swipe " + std::to_string(X1) + ' ' + std::to_string(Y1) +
-                             ' ' + std::to_string(X2) + ' ' + std::to_string(Y2) + ' ' +
-                             std::to_string(fallback_dur),
-                         out);
+        std::string cmd = "input swipe " + std::to_string(X1) + ' ' + std::to_string(Y1) +
+                          ' ' + std::to_string(X2) + ' ' + std::to_string(Y2) + ' ' +
+                          std::to_string(fallback_dur);
+        if (page_flip) {
+            // Mirror AdbController::swipe: issue the brake as a second command.
+            const int brake_dist = (int)((long long)kExtraSwipeDistPx * m_override_h / kOutH);
+            const int BY = std::max(0, Y2 - brake_dist);
+            cmd += " && input swipe " + std::to_string(X2) + ' ' + std::to_string(Y2) +
+                   ' ' + std::to_string(X2) + ' ' + std::to_string(BY) + " 120";
+        }
+        return adb_shell(cmd, out);
     }
 
     // Multi-touch gestures (used by MAA's precise-input path). `input
@@ -1022,7 +1088,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.6.0";
+    return "MaaFastcap-1.6.2";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
