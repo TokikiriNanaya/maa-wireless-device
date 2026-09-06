@@ -1,0 +1,367 @@
+# MaaFastcap 对比原版 MaaAdbControlUnit 详细文档
+
+> 版本：MaaFastcap **1.4.0**（2026-09-06，真机实测可用）
+> 适用：MAA（MaaAssistantArknights）客户端 + Android 无线真机（Wi-Fi adb）
+> 部署位置：替换 MAA 客户端根目录的 `MaaAdbControlUnit.dll`，GUI 触控方式选 **MaaFwAdb（实验功能）**
+
+---
+
+## 目录
+
+1. [一句话概括](#1-一句话概括)
+2. [背景：为什么要做这个东西](#2-背景为什么要做这个东西)
+3. [原版机制回顾](#3-原版机制回顾)
+4. [MaaFastcap 机制总览](#4-maafastcap-机制总览)
+5. [逐项对比表](#5-逐项对比表)
+6. [相比原版增加的 7 个关键能力](#6-相比原版增加的-7-个关键能力)
+7. [版本演进史（1.0.0 → 1.4.0）](#7-版本演进史100--140)
+8. [测试方法：如何证明它更快](#8-测试方法如何证明它更快)
+9. [使用前提与已知限制](#9-使用前提与已知限制)
+10. [部署、回滚与日常维护](#10-部署回滚与日常维护)
+
+---
+
+## 1. 一句话概括
+
+MaaFastcap 是 MAA 官方 `MaaAdbControlUnit.dll`（闭源 ControllerUnit 插件）的**开源自研替代品**：把无线真机的截图链路从「`adb exec-out screencap | gzip` 每帧拉 4MB 无损帧」换成「DroidCast 常驻 HTTP JPEG 流」，触控从「minitouch 注入」换成「系统自带 `adb shell input`」，并补齐了原版依赖用户手工处理的 **adb 预连接、16:9 分辨率归一、设备端服务生命周期** 等环节——实测单帧延迟从 **~700ms–1.1s 降到 ~150–300ms**（约 3–7 倍提速），全程**不需要 root、不需要改 MAA 本体、不需要安装任何 APK**。
+
+---
+
+## 2. 背景：为什么要做这个东西
+
+用户场景：局域网无线真机（小米 / Redmi，arm64，Android 13，5GHz 满格信号）跑 MAA，嫌模拟器占内存，**必须用真机**。
+
+原版在无线真机上的实测痛点：
+
+| 现象 | 实测值 | 根因 |
+|---|---|---|
+| 连接/操作"卡" | 每帧 **~700ms–1.1s** | 无线通道每帧拉 `exec-out screencap` 全分辨率 PNG→gzip 约 4MB 数据 |
+| 可用截图/触控方式少 | 仅有 MiniTouch / 自带方案 | MAA 本体对真机的适配通道有限，且官方方式对**无线**场景无专门优化（`adb lite` 只省了 spawn adb.exe 与 5037 中转的 ~30–80ms，对秒级链路帮助 <8%） |
+| 纯链路并不慢 | 同一 5GHz 下文件传输 ~11MB/s | 瓶颈不在带宽而在「每帧 4MB 无损 + 每次 spawn adb + 串行往返」 |
+
+结论：**瓶颈是截图格式与传输方式**，不是网络。方案定型为 DroidCast（JPEG 硬件编码 ≈ 150ms/帧）+ 低延迟触控，即本项目。
+
+> PoC 阶段的备选评测：minicap 在 Android 13 无 root 下因 `libandroid::ui::Size` 符号改名无法链接（排除）；DroidCast 走隐藏 API 反射截图、`app_process` 免安装运行，实测 JPEG 全分辨率 150–300ms（通过）。
+
+---
+
+## 3. 原版机制回顾
+
+MAA 通过「ControllerUnit DLL」插件机制接入自定义控制器（详见 MAA 源码
+`src/MaaCore/Controller/MaaFwAdbController.{h,cpp}` 与 `MaaFwControlUnitInterface.h`）。
+GUI 里触控方式选 **MaaFwAdb** 时，MAA Core 会加载客户端根目录的
+`MaaAdbControlUnit.dll`，要求它导出 3 个 C 函数并实现一个约 19 个虚方法的 vtable。
+
+原版（官方闭源 dll）在无线真机上的行为可归纳为：
+
+1. **连接**：内部自行 `adb connect <host:port>`（MAA 上层不会替你预连接）。
+2. **截图**：走 adb 官方 screencap 通道（无线下为 `exec-out screencap | gzip`），
+   整帧 PNG 压缩后经 adb 回传，**每次往返拉约 4MB**。
+3. **触控**：推送官方内置的 minitouch 二进制到 `/data/local/tmp`，通过
+   `adb forward` + socket 注入触摸事件。
+4. **分辨率**：不做特殊处理——`wm size` override 后输出 logical 帧（16:9），
+   非 16:9 设备若不 override 则截图被 MAA 上层 `ControlScaleProxy` 拒绝
+   （`Unsupported resolution`，要求严格 16:9）。
+5. **部署形态**：官方客户端**自带**这份 dll 与配套 `opencv_world4_maa.dll`，
+   用户升级 MAA 即被覆盖回官方版本。
+
+> MAA 上层对 ControllerUnit 输出的截图**不做任何裁剪/缩放**，
+> `m_screen_size` 直接等于 dll `screencap()` 返回 Mat 的尺寸——
+> 因此「输出什么比例/什么延迟」完全由 dll 截图链路决定，这就是本项目的切入点。
+
+---
+
+## 4. MaaFastcap 机制总览
+
+```
+┌─ MAA 客户端（MAA.exe）───────────────────────────────┐
+│  MaaFwAdbController ──加载──▶ MaaAdbControlUnit.dll  │   ← 唯一替换文件
+│                                  │                    │
+│   ┌──────────────────────────────┴───────────────┐   │
+│   │  FastcapUnit（实现 MaaFwAdbControlUnitAPI）    │   │
+│   │  · connect():                                 │   │
+│   │      ensure_attached()   adb devices→adb connect│  │   ← 无线预连接
+│   │      parse_wm_size()     读 Override 尺寸，验 16:9│  │
+│   │      ensure_droidcast()  tcp 探测→push APK→启动→forward│  ← 常驻 HTTP 服务
+│   │  · screencap():  DroidCast JPEG(85) → stb 解码 →      │
+│   │                  RGB→BGR → 非等比缩放到 logical 16:9  │  ← 每帧归一化
+│   │  · click/swipe/touch: adb shell input tap/swipe/      │
+│   │                  motionevent DOWN/MOVE/UP             │  ← 零真机组件
+│   │  · diag(): 全部关键步骤写 maa_fastcap.log             │
+│   └──────────────────────────────────────────────┘   │
+└──────────────────────────────────┬───────────────────┘
+                                   │
+                      adb（本地 adb.exe / adb lite）
+                                   │
+   ┌───────────────────────────────┴───────────────────┐
+   │ 手机（/data/local/tmp/）                            │
+   │  MaaFastcap-DroidCast.apk ← RCDATA 资源嵌入 DLL，   │
+   │     connect 时自动 app_process 免安装启动            │
+   │  DroidCast：MediaProjection 截帧 → JPEG →           │
+   │     HTTP :53516（adb forward tcp:53516 到达 PC）    │
+   └────────────────────────────────────────────────────┘
+```
+
+关键点：
+
+- **DLL 内部资源嵌入**：DroidCast APK 以 **Win32 RCDATA** 资源嵌入 DLL
+  （`src/resources.rc.in` → rc.exe 编译，资源 ID 101）。分发**只需要一个
+  dll 文件**，运行到目标机才自动释放+推送+启动，用户无感知。
+- **常驻服务复用**：`ensure_droidcast()` 先探测本地 `tcp:53516` 是否已
+  应答，已存活则**跳过全部启动步骤**——MAA 反复连接/断线不会杀掉
+  DroidCast 的 MediaProjection 会话，也就不必反复在手机上点"允许录屏"授权。
+- **纯 Win32 无框架依赖**：Winsock + CreateProcess 自实现 adb spawn（带
+  超时、无窗口、可超时强杀）；JPEG 解码用单头 `stb_image.h`；OpenCV 只
+  依赖 `cv::Mat`（core），缩放与 RGB/BGR 通道交换全部手写——彻底绕开
+  opencv imgproc 符号链接问题。
+
+---
+
+## 5. 逐项对比表
+
+| 维度 | 原版 MaaAdbControlUnit（官方） | MaaFastcap 1.4.0 | 收益 |
+|---|---|---|---|
+| 截图链路 | `adb exec-out screencap \| gzip`（每次往返拉全屏 ~4MB 无损帧） | DroidCast 常驻 HTTP `GET /screenshot?format=jpeg&quality=85`（设备端 JPEG 编码，~1.2–1.3MB/帧） | 数据量约 1/3，免去每次 spawn adb + 大流量往返 |
+| 实测帧延迟（无线真机） | ~700ms–1.1s / 帧 | ~150–300ms / 帧（本地 HTTP，不经 adb 数据通道） | **约 3–7× 加速** |
+| 截图跟随 `wm size` | 是（screencap 抓 logical 帧） | DroidCast 抓 SurfaceFlinger 物理帧，**不**跟随 wm size；由 DLL 每帧非等比缩放到 logical 16:9 补回来 | 输出恒为 MAA 认可的 16:9 横屏帧 |
+| 截图输出比例 | 跟随设备/wm size，非 16:9 时被 MAA 拒 | **恒定 16:9 横屏**（override 的 wide×tall，如 1920×1080），竖屏帧主动拒绝并给提示 | 不依赖设备默认比例 |
+| 触控链路 | 推送 minitouch 二进制 + socket 注入（需匹配设备触摸屏 event 设备） | 系统自带 `adb shell input tap/swipe` + `input motionevent DOWN/MOVE/UP`（多指用 contact 坐标簿跟踪） | 零真机组件、免 root、免架构/输入子系统匹配；某些 ROM（如本机小米 fts_ts）minitouch 判定不支持的场景仍可用 |
+| 无线预连接 | 内部闭源实现 `adb connect` | 自实现 `ensure_attached()`：`adb devices` 查不到 `host:port` 时自动 `adb connect`（带 rc/输出日志） | 同一行为但**透明可查**（日志可见 `adb connect rc=0 out=...`） |
+| 分辨率/坐标系 | 依赖用户按官方文档手工 `wm size`，且官方截图跟随 override | `connect()` 主动 `adb shell wm size` 解析 `Override size: WxH`，接受横/竖屏书写（`1920x1080`/`1080x1920`），校验宽高比 = 16/9（与 MAA ControlScaleProxy 同容差 1e-7），缺失时直接报错并给出可执行修复命令 | 配置错误在连接期即暴露，而不是卡在截图期 |
+| 坐标系一致性 | — | 截图被压回 logical 16:9，`adb input` 坐标也是 logical → **点击坐标与图像坐标同一坐标系**，无偏移 | 消除 wm size override 下「图是物理坐标、点按是 logical 坐标」的错位 |
+| 设备端服务管理 | 每次连接 push+启动 minitouch 等服务 | 快路径 tcp 探测存活则复用；需要时才 push/启动/`adb forward` | 重连快、MediaProjection 授权不反复弹 |
+| 部署形态 | 官方客户端自带 | **单 DLL 自包含**（RCDATA 嵌入 APK，~4.2MB；官方版 ~760KB） | 拷一个文件即部署；官方升级覆盖后重拷即恢复 |
+| 排错手段 | 黑盒 | `E:\MAA\Arknights\maa_fastcap.log`：时间戳 + 步骤化日志（wsa / attach / wm override / push / start / forward / tcp probe / uuid / connect OK），每一步失败有明确文案与修复建议 | 连接失败从"猜"变成"看日志第几行" |
+| UUID | 内部实现 | `adb get-serialno`（带 fallback `fastcap-local`） | 与设备序列号一致 |
+| 文本输入 | 私有注入 | `adb shell input text`（空格转 `%s`、引号转义） | 免额外组件 |
+| 版本自述 | 官方版本号 | 导出 `MaaAdbControlUnitGetVersion()` 返回 `MaaFastcap-1.4.0`，asst.log 可见 | 现场确认装载的是哪一版 |
+| 依赖 | 官方自带 | `opencv_world4_maa.dll`（复用 MAA 客户端现有文件，不新增） | 零新增运行时依赖 |
+| 构建 | 官方闭源 | CMake + MSVC + GitHub Actions 远程 CI（x64，C++17） | 可复现、可审计、可自行改 |
+
+---
+
+## 6. 相比原版增加的 7 个关键能力
+
+### 6.1 低延迟 JPEG 截图通道（核心收益）
+
+原版无线链路每帧 = spawn adb → `exec-out screencap` → PNG 编码 → gzip →
+回传 ~4MB。MaaFastcap 改为设备端 **DroidCast 常驻进程**（HTTP 服务），
+PC 侧直接对 `127.0.0.1:53516` 发 `GET /screenshot?format=jpeg&quality=85`，
+绕开 adb 数据通道：
+
+- 数据量：~4MB 无损 → ~1.2MB JPEG（quality 85 肉眼无可见损伤）
+- 路径：每次 spawn adb 的开销消失；常驻 HTTP 连接每次仅一次 TCP 往返
+- 实测：同设备从 ~1.1s 降到 **~150–300ms / 帧**
+
+### 6.2 无线设备自动预连接（ensure_attached）
+
+MAA 上层调用 ControllerUnit 时**不会预先 `adb connect`**。原版在闭源内部
+处理；MaaFastcap 显式实现：serial 含 `:`（无线 host:port）且不在
+`adb devices` 列表时，先执行 `adb connect <serial>` 并校验输出含
+`connected`，成功后才继续后续命令——避免「设备不在线导致所有 `-s` 命令
+~90ms 秒败」的经典假连接失败。
+
+### 6.3 16:9 分辨率归一化（wm size override 感知）
+
+这是本项目区别于原版最有价值的机制层设计，解决一个隐蔽的不一致：
+
+- MAA 上层 `ControlScaleProxy` **只接受严格 16:9 横屏**截图（容差 1e-7）
+- 官方截图链路抓 logical 帧，会跟随 `wm size` → 官方文档要求非 16:9 手机
+  先 `wm size 1080x1920`（竖屏书写，游戏横屏后即 16:9）
+- **DroidCast 走 MediaProjection 抓 SurfaceFlinger 物理帧，不跟随 wm size**
+  （本机实测 override 后仍输出 2400×1080 物理拉伸帧）
+
+MaaFastcap 的处理：
+
+1. `connect()` 时解析 `adb shell wm size` 的 `Override size:` 行，
+   把 `WxH` **归一化为 (wide, tall)**，接受横屏书写 `1920x1080` 与竖屏书写
+   `1080x1920` 两种形式（仅校验 `max/min == 16/9`）
+2. `screencap()` 把 DroidCast 物理帧**非等比缩放到 logical 16:9**
+   （如 2400×1080 → 1920×1080，等价于撤销 SurfaceFlinger 的横向拉伸）
+3. 结果：MAA 收到恒为 16:9 横屏帧 → 通过校验；
+   **同时**点击坐标系与截图坐标系一致 → `adb input` 点按不偏移
+
+> 竖屏帧（h>w）会显式拒绝并写日志提示"请横屏/进入游戏横屏画面"——
+> 与官方通道行为一致（官方 screencap 出 9:16 同样会被 ControlScaleProxy 拒），
+> 只是提示更友好。
+
+### 6.4 触控零组件化（adb shell input）
+
+原版 / minitouch 路线要求：推送匹配 **CPU 架构** 与 **触摸屏输入设备
+（event 节点）** 的二进制。实际踩坑：本机小米触摸屏在 `event2 (fts_ts)`，
+minitouch 硬编码/探测 `event0` 均报 "not supported"（该 ROM 输入子系统
+与 minitouch 不兼容）。
+
+MaaFastcap 改走系统自带 `input` 命令，**无任何设备端组件**：
+
+| 接口 | 实现 |
+|---|---|
+| `click(x,y)` | `input tap x y` |
+| `swipe(x1,y1,x2,y2,d)` | `input swipe x1 y1 x2 y2 d` |
+| `touch_down/move/up(contact,…)` | `input motionevent DOWN/MOVE/UP x y`（contact→最近坐标簿，UP 用记录的坐标合成） |
+| `click_key(key)` | `input keyevent <key>` |
+| `input_text(s)` | `input text`（空格→`%s`，引号转义） |
+
+代价是每命令一次 adb shell 往返（数 ms~几十 ms 级），相对截图延迟
+（百 ms 级）占比小；换取的是**所有 Android 版本/ROM/架构通用、免 root、
+免 push、免架构匹配**。
+
+### 6.5 单文件自包含分发（RCDATA 资源嵌入）
+
+早期方案是把 APK 以 C 源码 hex 数组形式嵌入（25MB 编译物），后改为
+Win32 **RCDATA 资源**（`resources.rc.in` + `FindResourceA` + 临时文件 +
+`adb push`），最终分发物只有 `MaaAdbControlUnit.dll`（内含约 4MB APK）。
+配套还解决了 DLL 资源查找的经典坑（见 6.7）。
+
+### 6.6 步骤化诊断日志（maa_fastcap.log）
+
+原版是黑盒：连接失败只能看 MAA 侧笼统报错。MaaFastcap 把 connect 全流程
+拆成可独立判定的步骤，每步失败写 `maa_fastcap.log`（时间戳 + 文案 +
+修复建议）：
+
+```
+[1234567] adb connect rc=0 out=connected to 192.168.123.201:41235
+[1234999] wm size override: 1080x1920
+[1236001] connect OK, serial=192.168.123.201:41235
+```
+
+### 6.7 踩坑经验内建（防再犯）
+
+最终可用版本前经历 4 个正式版本，每个 bug 都已内建防护：
+
+| 版本 | Bug | 防护 |
+|---|---|---|
+| 1.1.0 | connect 没先 adb connect | `ensure_attached()` |
+| 1.2.0 | 只认横屏书写 override | `parse_wm_size_override()` 归一化 max/min |
+| 1.3.0 | 竖屏帧被传给 MAA | screencap 恒输出横屏 16:9，竖屏帧拒绝+提示 |
+| 1.4.0 | `FindResourceA(nullptr)` 查的是 **MAA.exe** 资源（经典 DLL 资源坑），RCDATA 永远找不到 | `self_module()`：用本翻译单元自由函数地址 + `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS` 解析自身 HMODULE，全部资源 API 传 hSelf |
+
+另外构建期绕开的坑（已固化在脚本/代码里）：opencv import lib 缺
+`imgproc`（cvtColor/resize）符号 → 手写最近邻缩放 + RGB↔BGR 交换，
+仅依赖 `cv::Mat`；`FindResourceW` 与 ANSI `RT_RCDATA` 类型不匹配 →
+统一 `FindResourceA`；导出函数必须在匿名 namespace 之外（否则 internal
+linkage 无法 GetProcAddress）。
+
+---
+
+## 7. 版本演进史（1.0.0 → 1.6.0）
+
+| 版本 | 内容 | 结果 |
+|---|---|---|
+| 1.0.0 | 首个 ControllerUnit 雏形：DroidCast JPEG 截图 + minitouch 注入（hex 数组嵌入时代） | 能出帧但连接逻辑不完整 |
+| 1.1.0 | + `adb connect` 预连接（根因：无线设备不在线秒败）；触控 minitouch → `adb input`（根因：该 ROM 不认 minitouch）；截图 URL 去掉硬编码 1080×1920 | 连接打通，卡到分辨率 |
+| 1.2.0 | + wm override 解析 + 每帧非等比缩放到 logical 16:9；构建期弃 imgproc 改手写缩放 | 引入新 bug：只认横屏书写 override |
+| 1.3.0 | 修复 override 书写方向（接受 `1080x1920` 竖屏书写）；screencap 恒输出横屏 16:9、拒竖屏帧 | 进步：校验通过，卡到 push |
+| 1.4.0 | **修复 RCDATA 资源查找**（FindResource 传自模块 HMODULE） | **全链路打通，真机实测可用** |
+| 1.5.0 | DroidCast **设备端 720p 降采样**（URL width=720&height=1280），screencap 输出固定 1280x720；触控坐标 ×(override/720p) 换算 | 延迟中位数 ~178ms → **~112ms**（高负载段 ~100ms） |
+| 1.6.0 | 见下方「1.6.0 变更」 | 修复截图通道坏死不恢复 / 滑动甩飞 / 打开客户端必败 |
+
+### 1.6.0 变更（2026-09-06，真机三问题修复）
+
+1. **截图通道自愈 + 失败可视化**
+   - 根因：手机长时间挂机（熄屏/网络波动）后 DroidCast 进程被系统回收、`adb forward` 失效；
+     MAA 任务层只重试任务、从不重建控制单元通道 → 截图永久失败（每帧 6s 超时 ×2 直到手动干预）。
+   - 改：`screencap` 失败即触发 `repair_channel()`——`pkill` 残留 DroidCast → 重 push 内置 APK →
+     重启 → `adb forward --remove` 后重建 → 再试一次；10s 限流防抖。connect 超时 3s→1s，
+     失败不再静默：connect/send/recv/坏包/竖屏全部写 `maa_fastcap.log`。
+2. **滑动防甩飞（`adb input swipe` → motionevent 分步拖拽）**
+   - 根因：`input swipe` 抬手速度高，可滚动列表惯性甩到尽头，MAA 无法停在列表中间。
+   - 改：Android 12+（sdk≥31，connect 时读 `ro.build.version.sdk`）用单条 `adb shell` 内
+     `motionevent DOWN → 每步 ≤36px 的 MOVE（设备端 sleep 分拍）→ 抬手前驻留 45ms` 的精确拖拽，
+     等效手指慢拖、无惯性；旧系统退回 `input swipe` 并强制时长下限 300ms。
+3. **打开客户端失败修复（start_app 裸包名）**
+   - 根因：MAA 的 `MaaFwAdbController::start_game` 只传**包名**（如
+     `com.hypergryph.arknights`），v1.5 直接 `am start -n <包名>` → 设备必抛
+     `Bad component name`，**每次 开始唤醒 → 打开客户端 都失败**（0.67s 即报错）。
+   - 改：无 `/` 时先用 `cmd package resolve-activity --brief` 解析 launcher Activity
+     （实测得 `com.hypergryph.arknights/com.u8.sdk.U8UnityContext`）再 `am start -n`，
+     解析失败兜底 `monkey -p <pkg> 1`。
+
+当前部署现场：`E:\MAA\Arknights\MaaAdbControlUnit.dll`（1.6.0）
++ 备份链 `.official.bak` / `.1.0.0.bak` / … / `.1.5.0.bak`，
+配 `maa-fastcap-startup.bat` / `maa-fastcap-finish.bat`。
+
+---
+
+## 8. 测试方法：如何证明它更快
+
+在目标无线真机上做 A/B（同一 MAA 客户端、同一任务）：
+
+1. **原版**：还原官方 dll → 连接 → 观察 `debug/asst.log` 相邻两次
+   `screencap` 时间戳差（无线真机约 700ms–1.1s）。
+2. **MaaFastcap**：装上本项目 dll → 同任务同关卡 → 同法测帧间隔
+   （预期 150–300ms）。
+3. 可选细测：对 `tcp:53516` 直接发 HTTP 请求计时
+   （`GET /screenshot?format=jpeg&quality=85`，本机实测 ~300ms/帧；
+   注意 Windows curl 可能走系统代理 `127.0.0.1:6657` 造成 0 字节假象，
+   DLL 内部是自写 socket 不受影响——验证时用 `--noproxy '*'` 或 Python socket）。
+
+---
+
+## 9. 使用前提与已知限制
+
+**必须满足（否则 connect 直接拒绝并写日志）：**
+
+1. 设备为 **arm64-v8a** Android（本项目唯一验证过的 ABI；x86 模拟器不需要
+   本方案）
+2. 已设置 16:9 override：`adb shell wm size 1080x1920`（或任意宽高比 16:9
+   的 override；官方文档同款命令）
+3. 连接时手机处于**横屏 / 游戏横屏界面**（screencap 拒绝竖屏帧，
+   与官方行为一致）
+4. 截图服务授权：首次启动 DroidCast 时手机可能弹 MediaProjection
+   授权框，需点一次"允许"（之后重连因快路径复用不会反复弹）
+
+**已知限制：**
+
+- 每帧 JPEG 软解（stb_image）+ 手写缩放，占用少量 CPU；已够 MAA 全分辨率
+  模板匹配/OCR 使用
+- 触控走 `adb shell input`，多指连续手势精度低于 minitouch（MAA 常规
+  任务只用 tap/swipe，不受影响）
+- `wm size` override 期间手机 UI 为拉伸状态，**日常使用前应 reset**
+  （`adb shell wm size reset`），官方文档同样警告 override 有触控错位/
+  锁屏密码无法解锁等风险
+- 依赖 DroidCast（rayworks，Apache-2.0）对目标 ROM 的兼容性；个别厂商
+  ROM 不可用时可换同名 APK 重编
+
+---
+
+## 10. 部署、回滚与日常维护
+
+```bat
+:: 部署（首次自动备份官方版为 .official.bak）
+Copy-Item dist\MaaAdbControlUnit.dll E:\MAA\Arknights\MaaAdbControlUnit.dll -Force
+
+:: 使用前后（建议挂 MAA 开始前/结束后脚本）
+maa-fastcap-startup.bat   :: adb -s <serial> shell wm size 1080x1920
+maa-fastcap-finish.bat    :: adb -s <serial> shell wm size reset
+
+:: 回滚官方
+Copy-Item E:\MAA\Arknights\MaaAdbControlUnit.dll.official.bak E:\MAA\Arknights\MaaAdbControlUnit.dll -Force
+
+:: 升级 MAA 后重装（官方 dll 会被覆盖，重拷即可；备份链仍保留）
+```
+
+排错入口：`E:\MAA\Arknights\maa_fastcap.log`（连接/服务生命周期）+
+`E:\MAA\Arknights\debug\asst.log`（MAA 侧识别/任务）。
+
+---
+
+## 附：源码关键位置速查
+
+| 关注点 | 文件/符号 |
+|---|---|
+| 版本导出 | `MaaAdbControlUnitGetVersion()` → `MaaFastcap-1.4.0` |
+| connect 流程 | `FastcapUnit::connect()`（ensure_attached → parse_wm_size_override → ensure_droidcast → request_uuid） |
+| 无线预连接 | `ensure_attached()` |
+| wm override 解析 | `parse_wm_size_override()` |
+| 服务生命周期 | `ensure_droidcast()`（tcp 快路径 → push/start/forward → 轮询 53516） |
+| JPEG 拉取 | `http_screenshot()`（`GET /screenshot?format=jpeg&quality=85`，FFD8 校验 + 一次重试） |
+| 帧归一化 | `screencap()`（拒竖屏帧 → 等大直通/非等比缩放 → RGB→BGR） |
+| 触控 | `click/swipe/touch_down/move/up/click_key/input_text`（`adb shell input …`） |
+| 资源嵌入 | `push_resource()`（`self_module()` + `FindResourceA` RCDATA 101） |
+| DLL 自引用 HMODULE | `self_module()`（自由函数地址 + `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`） |
+| adb spawn | `spawn_capture()`（CreateProcess + pipe + 超时强杀） |
+| 诊断 | `diag()` → `maa_fastcap.log` |
+
+*本文档与源码同步维护于 maa-fastcap 仓库；README 仍停留在早期方案描述
+（minitouch/硬编码 1080×1920），以本文档与源码为准。*

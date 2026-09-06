@@ -94,8 +94,23 @@ public:
 namespace
 {
 constexpr int kDroidCastPort = 53516;
-constexpr int kDroidCastConnectTimeoutMs = 3000;
+// Keep connect short: when the channel is dead MAA polls screencap in a loop,
+// and a 3s connect timeout x2 attempts turned each poll into a 6s stall.
+constexpr int kDroidCastConnectTimeoutMs = 1000;
 constexpr int kJpegHttpTimeoutMs = 8000;
+
+// Anti-fling swipe pacing (see swipe()): step the drag in small device-pixel
+// increments inside ONE adb shell so the release velocity stays ~0. Plain
+// `input swipe` lifts off at full speed and scrollable lists keep flinging to
+// the far end, which makes MAA overshoot when it tries to stop mid-list.
+constexpr int kSwipeStepPx = 36;       // max device px per MOVE step
+constexpr int kSwipeStepDelayMs = 10;  // min sleep between steps
+constexpr int kSwipeDwellMs = 45;      // hold before UP to kill inertia
+constexpr int kSwipeFallbackMinMs = 300; // `input swipe` duration floor (old Androids)
+
+// Screencap self-heal: rate-limit channel repairs so we don't hammer the
+// phone while it is genuinely unreachable.
+constexpr long long kRepairMinIntervalMs = 10000;
 
 // DroidCast resize semantics (verified on device): while the display is
 // landscape, a *portrait-written* request (width=720&height=1280) comes back
@@ -312,11 +327,12 @@ public:
         if (!wsa().ok()) { diag("wsa init failed"); return false; }
         if (!ensure_attached())  { diag("device not attached"); return false; }
         if (!parse_wm_size_override()) { diag("no valid 16:9 wm size override; run `adb shell wm size 1080x1920` first"); return false; }
+        read_sdk();
         if (!ensure_droidcast()) { diag("droidcast not ready");  return false; }
         if (!request_uuid(m_uuid)) return false;
         m_connected = true;
         diag("connect OK, serial=" + m_serial + " out=1280x720 scale=" +
-             std::to_string((double)m_override_w / kOutW));
+             std::to_string((double)m_override_w / kOutW) + " sdk=" + std::to_string(m_sdk));
         return true;
     }
 
@@ -342,8 +358,63 @@ public:
 
     bool start_app(const std::string& intent) override
     {
+        // MAA's MaaFwAdbController passes only the *package name* here (e.g.
+        // "com.hypergryph.arknights"), NOT a package/activity component.
+        // `am start -n <bare-package>` throws "Bad component name" and always
+        // fails — which made 开始唤醒's 打开客户端 step fail every time.
+        // Resolve the launcher activity first when no '/' is present.
+        const std::string pkg = intent;
         std::string out;
-        return adb_shell("am start -n " + intent, out);
+
+        if (pkg.find('/') != std::string::npos) {
+            bool ok = adb_shell("am start -n " + pkg, out);
+            if (!ok) diag("am start -n " + pkg + " failed: " + out);
+            return ok;
+        }
+
+        std::string component;
+        if (resolve_launcher(pkg, component)) {
+            if (adb_shell("am start -n " + component, out)) return true;
+            diag("am start -n " + component + " failed: " + out);
+        }
+        else {
+            diag("resolve-activity found no launcher for " + pkg);
+        }
+
+        // Last resort: let the system pick the main activity.
+        return adb_shell("monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1", out);
+    }
+
+    // Resolve "com.pkg/com.pkg.MainActivity" for a bare package via
+    // `cmd package resolve-activity --brief`. Output lines look like
+    //   com.hypergryph.arknights/com.u8.sdk.U8UnityContext
+    // (some ROMs prepend a "priority=..." header line, so take the LAST
+    // non-empty token that contains '/').
+    bool resolve_launcher(const std::string& pkg, std::string& component)
+    {
+        std::string out;
+        if (!adb_shell("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER " + pkg,
+                       out, 8000)) {
+            return false;
+        }
+        std::istringstream iss(out);
+        std::string line, best;
+        while (std::getline(iss, line)) {
+            // trailing \r
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' '))
+                line.pop_back();
+            if (line.find('/') == std::string::npos) continue;
+            best = line; // keep the last component line (brief prints one)
+        }
+        if (best.empty()) return false;
+        if (best.rfind(pkg, 0) != 0) {
+            // Relative activity form "pkg/.Act" is handled below; anything else
+            // that isn't our package is suspicious.
+            if (best[0] == '.') best = pkg + best;
+            else return false;
+        }
+        component = best;
+        return true;
     }
 
     bool stop_app(const std::string& intent) override
@@ -355,11 +426,17 @@ public:
     // ---- screencap via DroidCast ----------------------------------------
 
     // One raw HTTP round-trip; returns the JPEG body (empty on failure).
+    // Failures are logged so maa_fastcap.log explains WHY a screencap died
+    // (v1.5 silently returned false and left no trace in the log).
     bool http_screenshot(std::string& body)
     {
         body.clear();
         SOCKET sock = connect_tcp("127.0.0.1", kDroidCastPort, kDroidCastConnectTimeoutMs);
-        if (sock == INVALID_SOCKET) return false;
+        if (sock == INVALID_SOCKET) {
+            diag("screencap: connect 127.0.0.1:" + std::to_string(kDroidCastPort) +
+                 " failed (forward/droidcast down?)");
+            return false;
+        }
 
         // Ask DroidCast to downscale to 1280x720 *on the device* (portrait
         // write -> landscape 720p frame, see constants above). This cuts
@@ -371,7 +448,9 @@ public:
             "Host: localhost\r\nConnection: close\r\n\r\n";
 
         if (!send_all(sock, req.data(), req.size())) {
-            closesocket(sock); return false;
+            diag("screencap: send request failed");
+            closesocket(sock);
+            return false;
         }
 
         // Read all of response (a few MB max).
@@ -393,27 +472,32 @@ public:
             deadline = GetTickCount64() + kJpegHttpTimeoutMs;
         }
         closesocket(sock);
-        if (raw.empty()) return false;
+        if (raw.empty()) {
+            diag("screencap: no response from droidcast (hung?)");
+            return false;
+        }
 
         // Split header / body at \r\n\r\n.
         size_t hdr_end = raw.find("\r\n\r\n");
-        if (hdr_end == std::string::npos) return false;
+        if (hdr_end == std::string::npos) {
+            diag("screencap: malformed http response");
+            return false;
+        }
         body = raw.substr(hdr_end + 4);
         // A valid JPEG always starts with FFD8.
-        if (body.size() < 4 || (uint8_t)body[0] != 0xFF || (uint8_t)body[1] != 0xD8)
+        if (body.size() < 4 || (uint8_t)body[0] != 0xFF || (uint8_t)body[1] != 0xD8) {
+            diag("screencap: response is not a jpeg (size=" + std::to_string(body.size()) + ")");
             return false;
+        }
         return true;
     }
 
-    bool screencap(cv::Mat& image) override
+    // Decode JPEG body into image. Returns false when the frame itself is
+    // unusable (bad jpeg / portrait orientation) — these are NOT channel
+    // failures and must not trigger a repair.
+    bool decode_screenshot(const std::string& body, cv::Mat& image)
     {
-        std::string body;
-        // The DroidCast instance occasionally needs a moment between sessions;
-        // one retry covers that without slowing the steady state.
-        if (!http_screenshot(body) && !http_screenshot(body)) return false;
-
         int w = 0, h = 0, ch = 0;
-        // stbi_load_from_memory returns RGB (channels=3).
         unsigned char* rgb = stbi_load_from_memory(
             reinterpret_cast<const unsigned char*>(body.data()), (int)body.size(), &w, &h, &ch, 3);
         if (!rgb) return false;
@@ -433,8 +517,8 @@ public:
             stbi_image_free(rgb);
             return false;
         }
-        int target_w = kOutW;   // 1280
-        int target_h = kOutH;   // 720
+        const int target_w = kOutW;   // 1280
+        const int target_h = kOutH;   // 720
 
         image.create(target_h, target_w, CV_8UC3);
         uint8_t* dst = image.ptr<uint8_t>();
@@ -476,6 +560,50 @@ public:
         return !image.empty();
     }
 
+    // Rebuild the whole chain (adb attach -> DroidCast -> forward) after a
+    // screencap failure, rate-limited. Caller retries once after this.
+    void repair_channel()
+    {
+        std::lock_guard<std::mutex> lk(m_chan_mu);
+        const auto now = GetTickCount64();
+        if (now - m_last_repair_ms < kRepairMinIntervalMs) return;
+        m_last_repair_ms = now;
+        diag("repairing screenshot channel (droidcast/forward)");
+
+        ensure_attached();
+        // Kill stale DroidCast and drop a possibly zombie forward first.
+        adb_shell("pkill -f com.rayworks.droidcast.Main");
+        adb_forward_remove();
+        if (ensure_droidcast()) {
+            diag("channel repaired");
+        }
+        else {
+            diag("channel repair FAILED (device offline?)");
+        }
+    }
+
+    bool adb_forward_remove()
+    {
+        std::ostringstream cmd;
+        cmd << quote_arg(m_adb);
+        if (!m_serial.empty()) cmd << " -s " << m_serial;
+        cmd << " forward --remove tcp:" << kDroidCastPort;
+        SpawnResult r;
+        return spawn_capture(cmd.str(), r, 3000) && r.exit_code == 0;
+    }
+
+    bool screencap(cv::Mat& image) override
+    {
+        std::string body;
+        if (http_screenshot(body)) {
+            return decode_screenshot(body, image);
+        }
+        // Channel-level failure: try to self-heal once, then one more shot.
+        repair_channel();
+        if (!http_screenshot(body)) return false;
+        return decode_screenshot(body, image);
+    }
+
     // ---- touch via `adb shell input` ------------------------------------
     //
     // Coordinate spaces: MAA's ControlScaleProxy converts task coordinates
@@ -504,11 +632,45 @@ public:
     bool swipe(int x1, int y1, int x2, int y2, int duration) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        std::ostringstream c;
-        c << "input swipe " << dev_x(x1) << ' ' << dev_y(y1) << ' ' << dev_x(x2) << ' ' << dev_y(y2)
-          << ' ' << duration;
+        const int X1 = dev_x(x1), Y1 = dev_y(y1);
+        const int X2 = dev_x(x2), Y2 = dev_y(y2);
+        const long long dist = std::max(std::llabs((long long)X2 - X1),
+                                        std::llabs((long long)Y2 - Y1));
+        if (dist == 0) {
+            // Zero-length swipe == tap at the target point.
+            std::string out;
+            return adb_shell("input tap " + std::to_string(X2) + " " + std::to_string(Y2), out);
+        }
+        const int dur = duration > 0 ? duration : std::max(250, (int)(dist / 2));
+
         std::string out;
-        return adb_shell(c.str(), out);
+        if (android_ge(31)) {
+            // Precise drag: DOWN -> small MOVE steps -> dwell -> UP, all in ONE
+            // adb shell so per-step latency is on-device only. Ending with a
+            // dwell (not a fast lift) keeps release velocity ~0, so lists stop
+            // where MAA aimed instead of flinging to the far end.
+            std::ostringstream script;
+            script << "input motionevent DOWN " << X1 << ' ' << Y1;
+            const int steps = (int)std::clamp<long long>(dist / kSwipeStepPx + 1, 2, 48);
+            const int step_delay = std::max(kSwipeStepDelayMs, dur / steps);
+            for (int i = 1; i <= steps; ++i) {
+                int sx = X1 + (int)(((long long)(X2 - X1) * i) / steps);
+                int sy = Y1 + (int)(((long long)(Y2 - Y1) * i) / steps);
+                script << "; sleep " << (step_delay / 1000.0);
+                script << "; input motionevent MOVE " << sx << ' ' << sy;
+            }
+            script << "; sleep " << (kSwipeDwellMs / 1000.0);
+            script << "; input motionevent UP " << X2 << ' ' << Y2;
+            return adb_shell(script.str(), out);
+        }
+
+        // Old Android without motionevent: single `input swipe`, but enforce a
+        // duration floor so the gesture doesn't turn into an uncontrollable fling.
+        int fallback_dur = std::max(dur, kSwipeFallbackMinMs);
+        return adb_shell("input swipe " + std::to_string(X1) + ' ' + std::to_string(Y1) +
+                             ' ' + std::to_string(X2) + ' ' + std::to_string(Y2) + ' ' +
+                             std::to_string(fallback_dur),
+                         out);
     }
 
     // Multi-touch gestures (used by MAA's precise-input path). `input
@@ -592,6 +754,18 @@ public:
 
 private:
     // ---- adb plumbing ---------------------------------------------------
+
+    bool read_sdk()
+    {
+        std::string out;
+        if (!adb_shell("getprop ro.build.version.sdk", out, 4000)) return false;
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' '))
+            out.pop_back();
+        m_sdk = std::atoi(out.c_str());
+        return m_sdk > 0;
+    }
+
+    bool android_ge(int sdk) const { return m_sdk >= sdk; }
 
     bool adb_call(std::initializer_list<const char*> args, SpawnResult& r, DWORD timeout_ms)
     {
@@ -831,7 +1005,10 @@ private:
     // time and non-uniform-resize every frame back into that logical geometry.
     int m_override_w = 0;
     int m_override_h = 0;
+    int m_sdk = 0;   // ro.build.version.sdk; read at connect (swipe path)
     std::mutex m_touch_mu;
+    std::mutex m_chan_mu;
+    long long m_last_repair_ms = 0;
     // contact -> last (x, y) for synthesizing `input motionevent UP x y`.
     std::map<int, std::pair<int, int>> m_contact_pos;
 };
@@ -845,7 +1022,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.5.0";
+    return "MaaFastcap-1.6.0";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
