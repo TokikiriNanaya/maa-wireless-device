@@ -2,7 +2,8 @@
 
 把 MAA 在无线真机上的截图从"`adb shell screencap`（每帧 ~1 秒）"换成
 **DroidCast HTTP JPEG + 设备端 720p 降采样**，实测单帧截图中位 ~110 ms；
-触控改用 **`adb shell motionevent` 细腻分步拖拽**，避免列表惯性甩飞。
+触控走 **`adb shell input swipe`**，滑动时长严格对齐 MAA 源码节奏（任务
+duration ×10 = 官方 ADB 后端语义），横向翻页自动 0.8 收缩 + L 形刹车防拖飞。
 
 不是改 MAA 本体，而是替换 MAA 客户端根目录的 `MaaAdbControlUnit.dll`——
 MAA 的 Core 会按名加载它（GUI 里选 **MaaFwAdb（实验功能）**）。这是最小侵入
@@ -19,7 +20,7 @@ dll 过去即可，DLL 负责推送、启动、维护通道，不需要手动 pu
 |---|---|---|
 | 截图链路 | `adb shell screencap` 全帧 | DroidCast 常驻 HTTP，`width=720&height=1280&quality=85` 设备端降采样 |
 | 输出给 MAA | 物理分辨率原帧 | **恒 1280×720 横屏 BGR**（与 MAA 基准分辨率一致，不触发缩放惩罚） |
-| 触控链路 | minitouch socket | `adb shell input motionevent` 分步拖拽 / `input swipe`（旧系统） |
+| 触控链路 | minitouch socket | `adb shell input swipe`（时长×10 对齐源码节奏）；横向翻页 +0.8 收缩 & L 形刹车 |
 | 实测中位 | ~1000 ms / 帧 | **~112 ms / 帧**（高负载连续识别段 97–101 ms） |
 | 断线恢复 | 无（永久卡死） | 截图失败自动重建 DroidCast + forward（10 s 限流自愈） |
 
@@ -47,16 +48,21 @@ dll 过去即可，DLL 负责推送、启动、维护通道，不需要手动 pu
 
 ### 2.2 触控链路
 
-- Android 12+（API 31+）：**单条 adb shell 内 motionevent 分步拖拽**
-  （DOWN → 每步 ≤36 px 的 MOVE → 抬手前驻留 45 ms 消惯性），等效手指精确
-  慢拖，列表停得住。
-- 旧 Android：兜底 `input swipe` 并加 300 ms 时长下限。
+- 主滑动 = **单条 `adb shell input swipe`**（系统插值，天然顺滑不卡顿）。
+  时长语义对齐上游 `AdbController::swipe`：MAA 下发的 duration 会 ×10
+  （官方 `adbSwipeDurationMultiplier` 默认 10）——所以 200 ms 的翻页任务
+  实际是 ~2 s 的刻意慢拖，抬手速度≈0、列表不甩；duration≤0 时省略时长
+  参数，用 `input swipe` 内置节奏。
 - **横向翻页防过头**（复刻 MAA 官方 ADB 配方）：对横向翻页型滑动
   （|dx| > 2|dy| 且 ≥ 2/5 屏宽，如肉鸽分队翻页）——① 横向距离 ×0.8
   （同官方 `adbSwipeXDistanceMultiplier`，防止第二页首项被推出屏）；
-  ② 主滑动后沿 `-y` 补一段 100 px 的 L 形"刹车"滑动（抵消列表惯性，
-  等价官方 `extra_swipe`，而 `MaaFwAdbController` 官方实现直接丢弃该字段）。
-  纵向滚动与精确拖拽保持 1:1。
+  ② 主滑动后再发一条 `input swipe` 沿 `-y` 补 100 px 的 L 形"刹车"（抵消
+  列表惯性，等价官方 `extra_swipe`；`MaaFwAdbController` 官方实现把该字段
+  直接丢弃，所以由 DLL 按滑动形态补上）。纵向滚动与精确拖拽保持 1:1，
+  不套用收缩与刹车。
+- 早期版本（1.6.0–1.6.2）曾用 `motionevent` 分步慢拖防甩飞——已弃用：
+  分步要逐条 spawn `input` 进程，真机上拖动一卡一卡且总时长被拉长；L 形
+  刹车就位后回归 `input swipe` 顺滑执行即可。
 
 ### 2.3 启动客户端
 
@@ -152,6 +158,9 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.0）
 
 回滚：改回对应 `.bak` 文件名即可。
 
+> 当前机器现场装的是 v1.6.2（正在跑任务时不可覆盖，DLL 被 MAA 进程锁定）。
+> v1.6.3 源码已入库：等 MAA 空闲、完全退出后，用 CI 产物覆盖安装即可。
+
 ### 5.1 配套 wm size 脚本（现场自建，未入库）
 
 `maa-fastcap-startup.bat`（开始挂机前跑一次）：
@@ -185,7 +194,7 @@ adb -s 192.168.123.201:41235 shell wm size reset
 
 ---
 
-## 7. 版本演进（1.0.0 → 1.6.2）
+## 7. 版本演进（1.0.0 → 1.6.3）
 
 | 版本 | 内容 | 结果 |
 |---|---|---|
@@ -197,6 +206,7 @@ adb -s 192.168.123.201:41235 shell wm size reset
 | 1.5.0 | **设备端 720p 降采样 + 恒输出 1280×720**；坐标按 override 换算 | 截图 med 178→112 ms（-37%） |
 | 1.6.0 | 截图失败自动自愈（repair_channel）；防甩飞 motionevent 拖拽；start_app 解析 Activity | 修 3 个真机问题 |
 | 1.6.2 | 横向翻页 0.8 收缩 + L 形刹车（复刻官方 extra_swipe） | 分队翻页第二页首项可识别 |
+| 1.6.3 | 滑动弃 motionevent 分步拖拽 → `input swipe` 系统插值（时长 ×10 同 AdbController）；横向翻页保留 0.8 收缩 + 独立 `input swipe` 刹车 | 消除分步卡顿/过慢；分队翻页待真机复验 |
 
 每版的详细动机、根因证据链与改动说明见
 `docs/MaaFastcap-vs-Official.md` 第 7 节。

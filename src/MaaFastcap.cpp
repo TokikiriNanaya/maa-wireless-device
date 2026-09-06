@@ -99,14 +99,15 @@ constexpr int kDroidCastPort = 53516;
 constexpr int kDroidCastConnectTimeoutMs = 1000;
 constexpr int kJpegHttpTimeoutMs = 8000;
 
-// Anti-fling swipe pacing (see swipe()): step the drag in small device-pixel
-// increments inside ONE adb shell so the release velocity stays ~0. Plain
-// `input swipe` lifts off at full speed and scrollable lists keep flinging to
-// the far end, which makes MAA overshoot when it tries to stop mid-list.
-constexpr int kSwipeStepPx = 36;       // max device px per MOVE step
-constexpr int kSwipeStepDelayMs = 10;  // min sleep between steps
-constexpr int kSwipeDwellMs = 45;      // hold before UP to kill inertia
-constexpr int kSwipeFallbackMinMs = 300; // `input swipe` duration floor (old Androids)
+// Swipe pacing mirrors MAA's ADB recipe — the DLL *is* the `input swipe`
+// backend the GUI TouchModeTip warns about (see below). Upstream
+// AdbController::swipe sends the task duration multiplied by
+// adbSwipeDurationMultiplier (default 10.0), so a 200ms flip task becomes a
+// deliberate ~2s pull; a fast lift is exactly what makes adb-input lists
+// fling. Gestures with duration<=0 omit the argument and fall back to
+// `input swipe`'s built-in duration. One system-interpolated gesture replaces
+// the old per-step motionevent drag (choppy and slow on real devices).
+constexpr double kAdbSwipeDurationMultiplier = 10.0;
 
 // Horizontal page-flip handling for shell-input backends, mirroring MAA's
 // ADB touch recipe (the only upstream task that needs it is the roguelike
@@ -134,7 +135,8 @@ constexpr int kSwipeFallbackMinMs = 300; // `input swipe` duration floor (old An
 // (|dx| dominant and large) so vertical scrolling / precise drags keep their
 // exact 1:1 travel like upstream's Point-based swipes.
 constexpr double kAdbSwipeXDistanceMultiplier = 0.8;
-constexpr int kExtraSwipeDistPx = 100; // upstream adb_extra_swipe_dist / minitouch_extra_swipe_dist (scaled-space px)
+constexpr int kExtraSwipeDistPx = 100;  // upstream adb_extra_swipe_dist (scaled-space px)
+constexpr int kExtraSwipeDurMs = 200;   // brake-swipe duration (upstream adb_extra_swipe_duration when enabled)
 
 // Screencap self-heal: rate-limit channel repairs so we don't hammer the
 // phone while it is genuinely unreachable.
@@ -664,10 +666,12 @@ public:
         int X2 = dev_x(x2);
         const int Y2 = dev_y(y2);
 
-        // Horizontal page-flip heuristics: dx dominant (>2x dy) and at least
-        // ~2/5 of the device width. Upstream only ever enables extra_swipe on
-        // the squad-list flip (dx=-1160, dy=0), so gating on shape keeps the
-        // L-brake away from vertical list scrolls and precise drags.
+        // Horizontal page-flip heuristic: dx dominant (>2x dy) and at least
+        // ~2/5 of the device width. The only upstream task that requests the
+        // extra brake is the squad-list flip (dx=-1160, dy=0,
+        // Roguelike@SquadSlowlySwipeToTheRight) and MAA drops the extra_swipe
+        // flag before it reaches us (MaaFwAdbController::swipe), so gating on
+        // shape keeps the brake away from vertical scrolls and precise drags.
         const long long dx = (long long)X2 - X1;
         const long long dy = (long long)Y2 - Y1;
         const long long dev_w = m_override_w ? m_override_w : kOutW;
@@ -680,62 +684,40 @@ public:
             X2 = X1 + (int)(dx * kAdbSwipeXDistanceMultiplier);
         }
 
-        const long long dist = std::max(std::llabs((long long)X2 - X1),
-                                        std::llabs((long long)Y2 - Y1));
-        if (dist == 0) {
+        if (X1 == X2 && Y1 == Y2) {
             // Zero-length swipe == tap at the target point.
             std::string out;
             return adb_shell("input tap " + std::to_string(X2) + " " + std::to_string(Y2), out);
         }
-        const int dur = duration > 0 ? duration : std::max(250, (int)(dist / 2));
 
-        std::string out;
-        if (android_ge(31)) {
-            // Precise drag: DOWN -> small MOVE steps -> dwell -> UP, all in ONE
-            // adb shell so per-step latency is on-device only. Ending with a
-            // dwell (not a fast lift) keeps release velocity ~0, so lists stop
-            // where MAA aimed instead of flinging to the far end.
-            std::ostringstream script;
-            script << "input motionevent DOWN " << X1 << ' ' << Y1;
-            const int steps = (int)std::clamp<long long>(dist / kSwipeStepPx + 1, 2, 48);
-            const int step_delay = std::max(kSwipeStepDelayMs, dur / steps);
-            for (int i = 1; i <= steps; ++i) {
-                int sx = X1 + (int)(((long long)(X2 - X1) * i) / steps);
-                int sy = Y1 + (int)(((long long)(Y2 - Y1) * i) / steps);
-                script << "; sleep " << (step_delay / 1000.0);
-                script << "; input motionevent MOVE " << sx << ' ' << sy;
-            }
-            script << "; sleep " << (kSwipeDwellMs / 1000.0);
-            if (page_flip) {
-                // (2) upstream extra braking swipe: straight up the -y axis
-                // from the main endpoint (L-shape) so the last horizontal
-                // velocity is zero and the list cannot keep flinging past the
-                // page. End the UP on the brake endpoint like upstream does.
-                const int brake_dist = (int)((long long)kExtraSwipeDistPx * m_override_h / kOutH);
-                const int BY = std::max(0, Y2 - brake_dist);
-                script << "; input motionevent MOVE " << X2 << ' ' << BY;
-                script << "; sleep 0.012";
-                script << "; input motionevent UP " << X2 << ' ' << BY;
-            }
-            else {
-                script << "; input motionevent UP " << X2 << ' ' << Y2;
-            }
-            return adb_shell(script.str(), out);
+        // (0) Duration mirrors upstream AdbController::swipe for an `input
+        // swipe` backend: task durations are multiplied by
+        // adbSwipeDurationMultiplier (10), so the 200ms squad-flip task
+        // becomes a deliberate ~2s pull whose release velocity is ~0 (no
+        // fling). duration<=0 omits the argument -> `input swipe` built-in
+        // duration. The system interpolates the whole gesture, so motion is
+        // fluid — no per-step shell spawns, no stutter.
+        std::string dur_arg;
+        if (duration > 0) {
+            dur_arg = " " + std::to_string((long long)(duration * kAdbSwipeDurationMultiplier));
         }
 
-        // Old Android without motionevent: single `input swipe`, but enforce a
-        // duration floor so the gesture doesn't turn into an uncontrollable fling.
-        int fallback_dur = std::max(dur, kSwipeFallbackMinMs);
         std::string cmd = "input swipe " + std::to_string(X1) + ' ' + std::to_string(Y1) +
-                          ' ' + std::to_string(X2) + ' ' + std::to_string(Y2) + ' ' +
-                          std::to_string(fallback_dur);
+                          ' ' + std::to_string(X2) + ' ' + std::to_string(Y2) + dur_arg;
         if (page_flip) {
-            // Mirror AdbController::swipe: issue the brake as a second command.
+            // (2) upstream extra braking swipe: a second short drag from the
+            // main endpoint straight up the -y axis (L-shape) so the last
+            // horizontal velocity is killed before the list can keep moving
+            // past the aimed page (AdbController issues it as its own command).
             const int brake_dist = (int)((long long)kExtraSwipeDistPx * m_override_h / kOutH);
             const int BY = std::max(0, Y2 - brake_dist);
-            cmd += " && input swipe " + std::to_string(X2) + ' ' + std::to_string(Y2) +
-                   ' ' + std::to_string(X2) + ' ' + std::to_string(BY) + " 120";
+            if (BY < Y2) {
+                cmd += " && input swipe " + std::to_string(X2) + ' ' + std::to_string(Y2) +
+                       ' ' + std::to_string(X2) + ' ' + std::to_string(BY) + " " +
+                       std::to_string(kExtraSwipeDurMs);
+            }
         }
+        std::string out;
         return adb_shell(cmd, out);
     }
 
@@ -1088,7 +1070,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.6.2";
+    return "MaaFastcap-1.6.3";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
