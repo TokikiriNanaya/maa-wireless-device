@@ -867,11 +867,12 @@ public:
         return true;
     }
 
-    // Read the agent's banner line `^ max_contacts max_x max_y max_pressure`
-    // from its stdout. Mirror official MinitouchController: on devices whose
-    // touch panel reports a portrait (taller-than-wide) absolute range, the
-    // two sizes arrive "reversed" relative to landscape use, so the larger
-    // value is taken as max_x and the smaller as max_y.
+    // Read the agent's banner line `^ max_contacts max_x max_y max_pressure`.
+    // Per official MinitouchController::call_and_hup_minitouch: banner sizes
+    // are taken "大者作 X" — max_x is the larger value, max_y the smaller.
+    // Combined with screen_to_touch using kOutW/kOutH (NOT wm override) and
+    // the banner-native orientation rotation, this matches the official
+    // Minitoucher::scale() output for 1280x720 task coordinates.
     bool mt_handshake()
     {
         std::string buf;
@@ -924,19 +925,22 @@ public:
         if (first) m_mt_orientation = first - '0';
     }
 
-    // Map a point in *display* space (the wm-size override, e.g. 1920x1080)
-    // into minitouch native touch coordinates. This is a line-for-line
-    // replica of Minitoucher::scale() (MinitouchController.h): the banner's
-    // max_x/max_y divided by the display size give per-axis scalings, then
-    // SurfaceOrientation (0-3) rotates into the touch panel's native frame.
-    // Truncation (static_cast<int>) is intentional — official uses it, and
-    // it keeps our wire coordinates bit-identical to the reference binary.
+    // Map a point in *task* space (1280x720 — MAA's canonical resolution that
+    // the vtable already speaks) into minitouch native touch coordinates.
+    // This is a line-for-line replica of Minitoucher::scale() in
+    // MinitouchController.h: banner max_x / kOutW and max_y / kOutH are the
+    // per-axis scalings, then SurfaceOrientation (0-3) rotates into the
+    // panel's native frame. Truncation (static_cast<int>) is intentional —
+    // official uses it, and it keeps our wire coordinates bit-identical.
+    // IMPORTANT: do NOT pre-multiply by wm override here — that would double
+    // the panel X coordinate (panel max_x is set to fit a 1280-scale frame,
+    // not the device's 1920). The Android InputDispatcher handles the display
+    // orientation/rotation transform from these panel coordinates into the
+    // final touch position automatically.
     std::pair<int, int> mt_xy(int x, int y) const
     {
-        const int dw = m_override_w ? m_override_w : kOutW;
-        const int dh = m_override_h ? m_override_h : kOutH;
-        const double xs = (double)m_mt_max_x / dw;
-        const double ys = (double)m_mt_max_y / dh;
+        const double xs = (double)m_mt_max_x / kOutW;
+        const double ys = (double)m_mt_max_y / kOutH;
         auto mk = [](double a, double b) {
             return std::make_pair((int)a, (int)b);  // truncate, like official scale()
         };
@@ -990,9 +994,9 @@ public:
         m_mt_wait_acc = 0;
     }
 
-    // Full minitouch click at a display-space point. Official Minitouch-
-    // Controller::click is exactly down() then up(); the 50ms press is the
-    // DefaultClickDelay embedded in each packet, and extra_sleep() = 100ms.
+    // Full minitouch click at a task-space point (1280x720). Official
+    // MinitouchController::click is exactly down() then up(); the 50ms press
+    // is the DefaultClickDelay embedded in each packet, and extra_sleep()=100ms.
     bool mt_click_dev(int x, int y)
     {
         bool ok = mt_down(x, y, kMinitouchClickDelayMs) && mt_up(kMinitouchClickDelayMs);
@@ -1000,14 +1004,14 @@ public:
         return ok;
     }
 
-    // Full minitouch swipe at display-space points, replicating
+    // Full minitouch swipe at task-space points (1280x720), replicating
     // MinitouchController::swipe + SwipeHelper::interpolate_swipe:
     //   down(x1,y1) [w50]
     //     -> interpolated moves over `duration ? duration : 200` ms — cubic
     //        spline at 2ms steps, each move carrying its own w2 (this is what
     //        makes the gesture take real wall-clock time on the device)
     //     -> when page_flip (L-shape anti-fling): wait 150ms at the end, then
-    //        drag kExtraSwipeDistPx (100 display px) straight up the -y axis
+    //        drag kExtraSwipeDistPx (100 task px) straight up the -y axis
     //        over kExtraSwipeDurMs (200ms), then up
     //     -> otherwise up immediately after the final move
     // The socket stays open across the whole gesture so the finger never
@@ -1058,8 +1062,14 @@ public:
     bool click(int x, int y) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
+        // The minitouch backend scales task coordinates (1280x720) against
+        // the banner's max_x/max_y inside mt_xy() — do NOT pre-multiply by
+        // wm override (that would exceed the panel's X-axis max on fts_ts
+        // and silently drop the event). The input fallback below DOES use
+        // dev_x/dev_y because `input tap` is dispatched through the normal
+        // display-coord InputDispatcher path.
         if (mt_ensure()) {
-            return mt_click_dev(dev_x(x), dev_y(y));
+            return mt_click_dev(x, y);
         }
         std::string out;
         return adb_shell("input tap " + std::to_string(dev_x(x)) + " " + std::to_string(dev_y(y)), out);
@@ -1068,9 +1078,6 @@ public:
     bool swipe(int x1, int y1, int x2, int y2, int duration) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        const int X1 = dev_x(x1), Y1 = dev_y(y1);
-        const int X2 = dev_x(x2);
-        const int Y2 = dev_y(y2);
 
         // Brake gate (re-derives MAA's lost extra_swipe flag): horizontal
         // page flip — dx dominant (>2x dy), at least ~2/5 of the device
@@ -1081,19 +1088,18 @@ public:
         // scrolls, precise drags, and the battle bottom-bar: an operator
         // dragged horizontally out of the deployment bar to a far tile starts
         // at y≈590+ (dev y≈885+) and must NOT be treated as a list flip.
-        const long long dx = (long long)X2 - X1;
-        const long long dy = (long long)Y2 - Y1;
-        const long long dev_w = m_override_w ? m_override_w : kOutW;
-        const long long dev_h = m_override_h ? m_override_h : kOutH;
+        // Task-space dimensions (kOutW/kOutH) are enough for shape/zone tests.
+        const long long dx = (long long)x2 - x1;
+        const long long dy = (long long)y2 - y1;
         const bool page_flip = std::llabs(dx) > 2 * std::llabs(dy) &&
-                               std::llabs(dx) >= dev_w * 2 / 5 &&
-                               Y1 <= dev_h * 3 / 4;
+                               std::llabs(dx) >= kOutW * 2 / 5 &&
+                               y1 <= kOutH * 3 / 4;
 
-        if (X1 == X2 && Y1 == Y2) {
+        if (x1 == x2 && y1 == y2) {
             // Zero-length swipe == tap at the target point.
-            if (mt_ensure()) return mt_click_dev(X2, Y2);
+            if (mt_ensure()) return mt_click_dev(x2, y2);
             std::string out;
-            return adb_shell("input tap " + std::to_string(X2) + " " + std::to_string(Y2), out);
+            return adb_shell("input tap " + std::to_string(dev_x(x2)) + " " + std::to_string(dev_y(y2)), out);
         }
 
         // Primary backend: minitouch reproduces the official event sequence
@@ -1103,8 +1109,13 @@ public:
         // fling). Only reached when the agent is unavailable do we fall back
         // to the stock input path below.
         if (mt_ensure()) {
-            return mt_swipe_dev(X1, Y1, X2, Y2, duration, page_flip);
+            return mt_swipe_dev(x1, y1, x2, y2, duration, page_flip);
         }
+
+        // Fallback: stock `adb shell input` path. Uses display coords
+        // (dev_x/dev_y) because that's what `input swipe` consumes.
+        const int X1 = dev_x(x1), Y1 = dev_y(y1);
+        const int X2 = dev_x(x2), Y2 = dev_y(y2);
 
         // (0) Duration: raw task millisecond, matching minitouch/maatouch —
         // move events over exactly `duration` ms, no multiplier. This keeps
@@ -1142,23 +1153,23 @@ public:
     bool touch_down(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        const int X = dev_x(x), Y = dev_y(y);
-        m_contact_pos[contact] = { X, Y };
+        m_contact_pos[contact] = { x, y };
         if (mt_ensure()) {
             // wait_ms=0: MAA core paces the precise gesture itself.
-            return mt_down(X, Y, 0, contact);
+            return mt_down(x, y, 0, contact);
         }
+        const int X = dev_x(x), Y = dev_y(y);
         std::string out;
         return adb_shell("input motionevent DOWN " + std::to_string(X) + " " + std::to_string(Y), out);
     }
     bool touch_move(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        const int X = dev_x(x), Y = dev_y(y);
-        m_contact_pos[contact] = { X, Y };
+        m_contact_pos[contact] = { x, y };
         if (mt_ensure()) {
-            return mt_move(X, Y, 0, contact);
+            return mt_move(x, y, 0, contact);
         }
+        const int X = dev_x(x), Y = dev_y(y);
         std::string out;
         return adb_shell("input motionevent MOVE " + std::to_string(X) + " " + std::to_string(Y), out);
     }
