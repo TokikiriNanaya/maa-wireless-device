@@ -1,34 +1,72 @@
 # MaaFastcap — MAA 低延迟真机 ControllerUnit DLL
 
-把 MAA 在无线真机上的截图从"`adb shell screencap | gzip -1`（每帧 ~1 秒）"换成
-**DroidCast 流式 JPEG + minitouch 注入**（实测每帧 ~150 ms，肉眼无可见压缩损伤）。
+把 MAA 在无线真机上的截图从"`adb shell screencap`（每帧 ~1 秒）"换成
+**DroidCast HTTP JPEG + 设备端 720p 降采样**，实测单帧截图中位 ~110 ms；
+触控改用 **`adb shell motionevent` 细腻分步拖拽**，避免列表惯性甩飞。
 
 不是改 MAA 本体，而是替换 MAA 客户端根目录的 `MaaAdbControlUnit.dll`——
-MAA 的 Core 会按名加载它。这是最小侵入面的扩展点，升级后被官方 dll
-覆盖只需再拷一次即可回滚。
+MAA 的 Core 会按名加载它（GUI 里选 **MaaFwAdb（实验功能）**）。这是最小侵入
+面的扩展点：升级 MAA 被官方 dll 覆盖后，重新拷一次即可，备份链完整可回滚。
 
-**设备端截图/触控服务（DroidCast APK + minitouch 二进制）以 Win32 RCDATA
-资源嵌入到 DLL 内部**（`src/resources.rc.in`，rc.exe 编译），所以你只需要
-拷一个 dll 过去，不需要再 push APK / minitouch。
+**设备端服务（DroidCast APK）以 Win32 RCDATA 资源嵌入 DLL 内部**，只拷一个
+dll 过去即可，DLL 负责推送、启动、维护通道，不需要手动 push APK。
 
 ---
 
-## 1. 实测对比（5 GHz 满格，真机 Redmi K40）
+## 1. 实测对比（5 GHz 满格，无线真机 Redmi K40，Android 13）
 
-| | 当前（gzip 全帧） | MaaFastcap |
+| | MAA 官方默认 | MaaFastcap（v1.6.x） |
 |---|---|---|
-| 截图链路 | `adb exec-out screencap \| gzip -1` | `GET http://localhost:53516/screenshot?format=jpeg&width=1080&height=1920`（DroidCast 常驻 HTTP） |
-| 输入链路 | minitouch socket | minitouch socket（同款） |
-| 实测中位 | ~1000 ms / 帧 | **~150 ms / 帧**（约 7× 加速） |
-| JPEG 画质 | — | 肉眼无瑕，主界面 + 角色立绘 + UI 按钮清晰可识别 |
+| 截图链路 | `adb shell screencap` 全帧 | DroidCast 常驻 HTTP，`width=720&height=1280&quality=85` 设备端降采样 |
+| 输出给 MAA | 物理分辨率原帧 | **恒 1280×720 横屏 BGR**（与 MAA 基准分辨率一致，不触发缩放惩罚） |
+| 触控链路 | minitouch socket | `adb shell input motionevent` 分步拖拽 / `input swipe`（旧系统） |
+| 实测中位 | ~1000 ms / 帧 | **~112 ms / 帧**（高负载连续识别段 97–101 ms） |
+| 断线恢复 | 无（永久卡死） | 截图失败自动重建 DroidCast + forward（10 s 限流自愈） |
 
-DroidCast 走隐藏 API 反射截图，**不需要 root**。minicap 在 Android 13
-无 root 下因 `libandroid::ui::Size` 内部符号被改名而无法链接，已实测排除。
-你手机有 root 是 bonus，但当前方案不需要。
+延迟数据来源：MAA `asst.log` 内 `MaaFwAdbController::screencap` 计时，同设备
+同任务对比 v1.4.0（med 178）→ v1.5.0 起（med 112，-37%）。详细方法论见
+`scripts/seg_latency.py`。
 
 ---
 
-## 2. 仓库结构
+## 2. 实现要点
+
+### 2.1 截图链路（低延迟的关键）
+
+1. **设备端降采样**：请求 `width=720&height=1280`（竖屏书写），DroidCast 在
+   设备上直接降采样并 JPEG 编码，传输字节少、单帧短。
+2. **分辨率归一**：无论手机物理分辨率（如 2400×1080）与 `wm size override`
+   如何，DLL 恒输出 **1280×720 横屏**——MAA 的 `ControlScaleProxy` 只收
+   16:9 横屏帧，竖屏帧直接拒绝并写诊断日志。
+3. **失败路径全记录**：connect/无响应/坏包/竖屏各有标记，写
+   `MaaAdbControlUnit.dll` 同目录的 `maa_fastcap.log`（旧版静默失败是排查
+   大坑，已修）。
+4. **自愈**：截图失败 → `repair_channel()`（杀残留 DroidCast → 重推内置
+   APK → 重启 → 重建 `adb forward` → 重试），10 s 限流防抖；connect 超时
+   1 s，让 MAA 快速感知而非傻等 6 s。
+
+### 2.2 触控链路
+
+- Android 12+（API 31+）：**单条 adb shell 内 motionevent 分步拖拽**
+  （DOWN → 每步 ≤36 px 的 MOVE → 抬手前驻留 45 ms 消惯性），等效手指精确
+  慢拖，列表停得住。
+- 旧 Android：兜底 `input swipe` 并加 300 ms 时长下限。
+- **横向翻页防过头**（复刻 MAA 官方 ADB 配方）：对横向翻页型滑动
+  （|dx| > 2|dy| 且 ≥ 2/5 屏宽，如肉鸽分队翻页）——① 横向距离 ×0.8
+  （同官方 `adbSwipeXDistanceMultiplier`，防止第二页首项被推出屏）；
+  ② 主滑动后沿 `-y` 补一段 100 px 的 L 形"刹车"滑动（抵消列表惯性，
+  等价官方 `extra_swipe`，而 `MaaFwAdbController` 官方实现直接丢弃该字段）。
+  纵向滚动与精确拖拽保持 1:1。
+
+### 2.3 启动客户端
+
+MAA 只传包名（如 `com.hypergryph.arknights`），直接 `am start -n 包名` 必抛
+`Bad component name`。DLL 先 `cmd package resolve-activity` 解析真实启动
+Activity 再启动，解析失败兜底 `monkey`——「开始唤醒」不再秒败。
+
+---
+
+## 3. 仓库结构
 
 ```
 maa_fastcap/
@@ -36,49 +74,47 @@ maa_fastcap/
 ├── CMakeLists.txt
 ├── .gitignore
 ├── src/
-│   ├── MaaFastcap.cpp        ← DLL 源文件
-│   └── resources.rc.in       ← RCDATA 模板（configure_file 生成 resources.rc，嵌入 APK/minitouch）
+│   ├── MaaFastcap.cpp        ← DLL 源文件（ControllerUnit 实现，全部逻辑）
+│   └── resources.rc.in       ← RCDATA 模板（嵌入 DroidCast APK）
+├── externals/
+│   ├── opencv_world4_maa.dll ← 从 MAA 客户端根目录拷入（~13 MB，CI 链接用）
+│   ├── DroidCast-debug-1.3.0.apk  ← 嵌入（打包后用户不必感知）
+│   └── minitouch (arm64-v8a)      ← 仍嵌入但代码已不使用（该 ROM 不识别）
 ├── scripts/
-│   ├── install_opencv.ps1    ← 一次：拉 opencv 4.x 的 core/imgproc/imgcodecs headers（并合成 opencv_modules.hpp）
+│   ├── install_opencv.ps1    ← 一次：拉 opencv 4.x headers（并合成 opencv_modules.hpp）
 │   ├── build_import_lib.ps1  ← 从客户端 opencv_world4_maa.dll 生成 .lib
 │   ├── build_local.ps1       ← 本地构建（需要 VS + C++ 桌面工作负载）
-│   └── install.ps1           ← 部署 DLL 到客户端
-├── externals/
-│   ├── opencv_world4_maa.dll ← 你从 MAA 客户端根目录拷过来（~13 MB）
-│   ├── DroidCast-debug-1.3.0.apk  ← 嵌入（打包后用户不必感知）
-│   ├── minitouch (arm64-v8a)     ← 嵌入（打包后用户不必感知）
-│   └── stb_image.h                 ← 单头 JPEG 解码器
-└── .github/workflows/build.yml
+│   ├── install.ps1           ← 部署 DLL 到客户端
+│   ├── seg_latency.py        ← 按 DLL 换装时刻切分 asst.log，对比换前后延迟
+│   ├── latency_stats.py      ← 解析 asst.log 中 screencap 计时统计
+│   ├── probe_720p.py         ← 独立基准：走与 DLL 相同的 forward 通道测 720p 请求
+│   ├── measure_droidcast.py  ← DroidCast 直连测量
+│   └── probe_resize_semantics.py ← 探测 DroidCast 缩放参数语义
+├── docs/
+│   └── MaaFastcap-vs-Official.md ← 与官方实现的详细对比 + 完整版本演进史
+└── .github/workflows/build.yml    ← push main 自动 MSVC 构建（无本地 VS 也行）
 ```
 
 ---
 
-## 3. 构建
+## 4. 构建
 
-### 3.1 走 GitHub Actions（推荐，本机不需要 VS/C++）
+### 4.1 走 GitHub Actions（推荐，本机不需要 VS/C++）
 
-1. 在 GitHub 新建一个空仓库，比如 `maa-fastcap`。
-2. 把这个目录的内容推上去：
-   ```bash
-   cd maa_fastcap
-   git init && git add . && git commit -m "init"
-   git remote add origin https://github.com/<you>/maa-fastcap.git
-   git push -u origin main
-   ```
-3. 从你 MAA 客户端根目录（例如 `E:\MAA\Arknights\opencv_world4_maa.dll`）
-   拷一份 `opencv_world4_maa.dll` 到本仓库 `externals/` 下并提交。
-   （文件 ~13 MB，可以直接 git commit，也可以用 Git LFS / Release Asset 二选一。）
-4. 推一次（workflow 会自动跑）或在 GitHub Actions 页面手动 `Run workflow`。
-5. 在 Actions → 对应 run → Artifacts → 下载 `maa-fastcap-bundle`，里面有：
-   - `MaaAdbControlUnit.dll`  ← 这个是唯一要拷贝到客户端的
-   - `opencv_world4_maa.dll`  ← 跟随 dll 一起
-   - 另外两个 DroidCast APK / minitouch 是中间产物，DLL 内部已经嵌入，不需要这两个。
+```bash
+cd maa_fastcap
+git add . && git commit -m "..." && git push origin main
+```
 
-> 升级 MAA 后官方 dll 会覆盖 `MaaAdbControlUnit.dll`——只需重新跑一次
-> workflow，把产物里的同名文件拷回去即可，**MAA 本体、任务、资源、配置
-> 一概不动**。
+workflow 会自动构建，产物 `maa-fastcap-bundle` 含：
+- `MaaAdbControlUnit.dll` ← 唯一要拷到客户端的文件
+- `opencv_world4_maa.dll` ← 跟随 dll 一起
+- DroidCast APK / minitouch 是中间产物，已嵌入 DLL，不需要这两个
 
-### 3.2 本地构建（需要 Visual Studio 2022 + C++ 桌面工作负载）
+> 构建依赖 `externals/opencv_world4_maa.dll`（CI 链接时按符号生成 import
+> lib）。**注意：仓库用 LFS 或直接提交均可，但该文件 ~13 MB，改动时留意。**
+
+### 4.2 本地构建（需要 Visual Studio 2022 + C++ 桌面工作负载）
 
 ```powershell
 cd maa_fastcap
@@ -90,67 +126,97 @@ Copy-Item 'E:\MAA\Arknights\opencv_world4_maa.dll' externals\
 
 ---
 
-## 4. 部署到客户端
+## 5. 部署到客户端
 
-把产出的 `MaaAdbControlUnit.dll` 和 `opencv_world4_maa.dll` 拿到后：
+前置条件（一次）：
+1. 手机开无线调试（`adb pair`/`adb connect`），保持亮屏解锁。
+2. **设置逻辑分辨率**（MAA 官方文档同款）：`adb shell wm size 1080x1920`。
+   可配 `maa-fastcap-startup.bat` / `maa-fastcap-finish.bat` 一键设置/还原
+   （在客户端目录自建，见下方）。
+3. MAA 连接设置 → 触控方式选 **MaaFwAdb（实验功能）**。
+
+安装：
 
 ```powershell
-.\scripts\install.ps1 -ClientDir 'E:\MAA\Arknights'
+Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dll'
 ```
 
-脚本会：
-1. 首次运行时把官方 `MaaAdbControlUnit.dll` 备份为
-   `MaaAdbControlUnit.dll.official.bak`。
-2. 用我们的 dll 覆盖客户端的同名文件。
-3. 把 `opencv_world4_maa.dll` 复制到客户端根（若缺失）。
+安装前先**完全退出 MAA**（DLL 被加载时无法覆盖，会报"文件被占用"）。
+DLL 会自备份的现场示例（已部署机器上）：
 
-DLL 自己负责：
-- 把嵌入的 DroidCast APK / minitouch 推送到手机的 `/data/local/tmp/`
-- 后台启动 DroidCast（`app_process`）和 minitouch（`-d 0`）
-- `adb forward tcp:53516` 和 `adb forward tcp:17173 → localabstract:minitouch`
+```
+MaaAdbControlUnit.dll            ← v1.6.2（当前）
+MaaAdbControlUnit.dll.official.bak   ← 官方原版
+MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.0）
+```
 
-打开 MAA 客户端，**连接设置 → 触控方式 → MaaFwAdb（实验功能）**，
-重新连接即生效。
+回滚：改回对应 `.bak` 文件名即可。
 
-### 4.1 还原官方 dll
+### 5.1 配套 wm size 脚本（现场自建，未入库）
 
-```powershell
-Copy-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll.official.bak' 'E:\MAA\Arknights\MaaAdbControlUnit.dll' -Force
+`maa-fastcap-startup.bat`（开始挂机前跑一次）：
+```bat
+@echo off
+adb connect 192.168.123.201:41235
+adb -s 192.168.123.201:41235 shell wm size 1080x1920
+```
+
+`maa-fastcap-finish.bat`（结束还原物理分辨率）：
+```bat
+@echo off
+adb -s 192.168.123.201:41235 shell wm size reset
 ```
 
 ---
 
-## 5. 已知限制 / 调参
+## 6. 诊断
 
-- 仅支持 **arm64-v8a** Android 设备（你的 Redmi K40 = arm64）。
-- 截图分辨率：`1080x1920`（与 MAA 当前对手机的逻辑分辨率一致，由
-  `wm size override` 设置）。如果手机用了不同 override，改
-  `src/MaaFastcap.cpp` 里的 `kDisplayW / kDisplayH` 后重编。
-- `screencap()` 返回 BGR（OpenCV 默认），MAA 模板匹配 / OCR 兼容良好。
-- `request_uuid` 用 `adb get-serialno`（设备序列号），不需要 root。
-- 若 DroidCast 在某些厂商 ROM 上跑不起来，可以换一个版本（同名 APK），
-  重写 `externals/DroidCast-debug-1.3.0.apk` 后重新构建。
+- **DLL 诊断日志**：`maa_fastcap.log`（与 dll 同目录）。connect 成功/失败、
+  每次截图失败原因（connect 超时 / 无响应 / 坏包 / 竖屏帧）、通道自愈
+  （`repairing screenshot channel`）都会写这里。
+- **延迟统计**：MAA `debug/asst.log` 里有 `MaaFwAdbController::screencap |
+  leave, N ms` 计时，跑 `python scripts/latency_stats.py` 出统计，换 DLL
+  前后对比用 `seg_latency.py`。
+- **通道健康检查**：
+  ```
+  adb -s <serial> shell pidof com.rayworks.droidcast.Main   # 应有 pid
+  adb -s <serial> forward --list                            # 应有 tcp:53516
+  ```
 
 ---
 
-## 6. 排错
+## 7. 版本演进（1.0.0 → 1.6.2）
 
-- MAA 启动 `MaaFwAdb` 后立刻报 `ResolutionError`：截图端没起来。
-  手动验证：`adb shell ps -A | grep app_process` 应当看到一个
-  `app_process ... com.rayworks.droidcast.Main`；`adb forward --list`
-  应当列出 `tcp:53516 tcp:53516`。
-- `cannot find class 'com.rayworks.droidcast.Main'`：把
-  `CLASSPATH` 换成绝对路径，或先 `adb install` 一次拿到 `pm path`。
-- OpenCV 链接失败（找不到 `cv::Mat` 等符号）：重新跑
-  `scripts/build_import_lib.ps1` 生成 `.lib`，确认 MSVC 版本与客户端
-  opencv_world4_maa.dll 的构建版本一致（GitHub Actions runner 是
-  VS 2022 17.x）。
-- 升级 MAA 后 dll 被覆盖：`scripts/install.ps1` 跑一次就行（备份会
-  保留，重复执行不会重新备份）。
+| 版本 | 内容 | 结果 |
+|---|---|---|
+| 1.0.0 | DroidCast JPEG 截图 + minitouch 注入雏形 | 能出帧但连接逻辑不完整 |
+| 1.1.0 | + adb connect 预连接；minitouch → adb input | 连接打通，卡到分辨率 |
+| 1.2.0 | + wm override 解析 + 手写缩放 | 引入新 bug：只认横屏书写 override |
+| 1.3.0 | 接受竖屏书写 override（1080x1920）；恒出 16:9 | 校验通过，卡到 push 资源 |
+| 1.4.0 | **修复 RCDATA 资源查找**（FindResource 传自模块 HMODULE） | **全链路打通，真机可用** |
+| 1.5.0 | **设备端 720p 降采样 + 恒输出 1280×720**；坐标按 override 换算 | 截图 med 178→112 ms（-37%） |
+| 1.6.0 | 截图失败自动自愈（repair_channel）；防甩飞 motionevent 拖拽；start_app 解析 Activity | 修 3 个真机问题 |
+| 1.6.2 | 横向翻页 0.8 收缩 + L 形刹车（复刻官方 extra_swipe） | 分队翻页第二页首项可识别 |
+
+每版的详细动机、根因证据链与改动说明见
+`docs/MaaFastcap-vs-Official.md` 第 7 节。
+
+---
+
+## 8. 已知限制
+
+- 仅支持 **arm64-v8a** Android 设备；截图通道依赖 DroidCast 能在该 ROM 上
+  跑（小米/红米实测正常）。
+- 需要 `wm size override` 保持 16:9（`1080x1920` 等）；纯竖屏书写方向也可，
+  DLL 按 max/min 判 16:9。
+- 触控依赖 `adb shell input`（无需 root）；深度熄屏 + 无线 adb 断连后 MAA
+  无法唤醒设备（真机固有限制，建议插电 + 开「充电时不休眠」）。
+- 分辨率契约：若 MAA 上层要求的基准分辨率改变，需同步改 `kOutW/kOutH`
+  （当前 1280×720）。
 
 ---
 
 ## License
 
-MIT（你的项目，按你需）。DroidCast / minitouch 各自保留其上游许可证
-（Apache-2.0 / MIT），`stb_image.h` 是公共领域。
+MIT。DroidCast / minitouch 各自保留其上游许可证（Apache-2.0 / MIT），
+`stb_image.h` 是公共领域。
