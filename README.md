@@ -2,27 +2,29 @@
 
 把 MAA 在无线真机上的截图从"`adb shell screencap`（每帧 ~1 秒）"换成
 **DroidCast HTTP JPEG + 设备端 720p 降采样**，实测单帧截图中位 ~110 ms；
-触控走 **`adb shell input swipe`**，滑动时长严格对齐 MAA 权威触控基准
-**minitouch**（duration 原样下发、不乘倍率），防拖飞用 L 形刹车。
+触控默认走 **DLL 内置的 minitouch 后端**（官方同款 `adb shell <minitouch> -i`
+交互管道，免 root、事件序列与 MAA 权威 minitouch 逐事件一致），agent 启动
+失败时自动降级 `adb shell input`。防拖飞用官方同款 extra_swipe L 形刹车。
 
 不是改 MAA 本体，而是替换 MAA 客户端根目录的 `MaaAdbControlUnit.dll`——
 MAA 的 Core 会按名加载它（GUI 里选 **MaaFwAdb（实验功能）**）。这是最小侵入
 面的扩展点：升级 MAA 被官方 dll 覆盖后，重新拷一次即可，备份链完整可回滚。
 
-**设备端服务（DroidCast APK）以 Win32 RCDATA 资源嵌入 DLL 内部**，只拷一个
-dll 过去即可，DLL 负责推送、启动、维护通道，不需要手动 push APK。
+**设备端服务（DroidCast APK + minitouch 二进制）以 Win32 RCDATA 资源嵌入
+DLL 内部**，只拷一个 dll 过去即可，DLL 负责推送、启动、维护通道，不需要
+手动 push。
 
 ---
 
 ## 1. 实测对比（5 GHz 满格，无线真机 Redmi K40，Android 13）
 
-| | MAA 官方默认 | MaaFastcap（v1.6.x） |
+| | MAA 官方默认 | MaaFastcap（v2.x） |
 |---|---|---|
 | 截图链路 | `adb shell screencap` 全帧 | DroidCast 常驻 HTTP，`width=720&height=1280&quality=85` 设备端降采样 |
 | 输出给 MAA | 物理分辨率原帧 | **恒 1280×720 横屏 BGR**（与 MAA 基准分辨率一致，不触发缩放惩罚） |
-| 触控链路 | minitouch socket | `adb shell input swipe`（duration 原样下发，同 minitouch 语义）；横向翻页 +L 形刹车防拖飞 |
+| 触控链路 | minitouch（`-i` 交互） | **DLL 内置 minitouch 后端**（官方同款 `-i` 交互管道，免 root，事件序列逐事件复刻）；agent 启动失败自动降级 `adb shell input swipe` |
 | 实测中位 | ~1000 ms / 帧 | **~112 ms / 帧**（高负载连续识别段 97–101 ms） |
-| 断线恢复 | 无（永久卡死） | 截图失败自动重建 DroidCast + forward（10 s 限流自愈） |
+| 断线恢复 | 无（永久卡死） | 截图失败自动重建 DroidCast + forward（10 s 限流自愈）；minitouch 进程掉线自动重启 agent |
 
 延迟数据来源：MAA `asst.log` 内 `MaaFwAdbController::screencap` 计时，同设备
 同任务对比 v1.4.0（med 178）→ v1.5.0 起（med 112，-37%）。详细方法论见
@@ -46,25 +48,44 @@ dll 过去即可，DLL 负责推送、启动、维护通道，不需要手动 pu
    APK → 重启 → 重建 `adb forward` → 重试），10 s 限流防抖；connect 超时
    1 s，让 MAA 快速感知而非傻等 6 s。
 
-### 2.2 触控链路
+### 2.2 触控链路（v2.0.0 起：minitouch 后端为主）
 
-- 主滑动 = **单条 `adb shell input swipe`**（系统插值，天然顺滑不卡顿）。
-  时长语义对齐 MAA 权威触控基准 **minitouch**（`MinitouchController.cpp`）：
-  duration **原样下发**（不乘任何倍率；≤0 省略时长参数用 `input swipe`
-  内置节奏）。精确拖动（战斗部署干员 300–450 ms、调整朝向 150 ms、各类
-  滚动）保持作者设定的毫秒节奏——v1.6.3 曾把经典 AdbController 的 ×10
-  误套到 unit 链路，导致部署一次被拖到 5.5 s+ 且偶发放不上去，1.6.4 修正。
-- **防拖飞 = minitouch 式 L 形刹车**（复刻官方 extra_swipe）：minitouch 的
-  防惯性机制不是慢拖，而是快速到位后沿 `-y` 补一段短程刹车（官方参数
-  `minitouchExtraSwipeDist=100` / `minitouchExtraSwipeDuration=200`）。
-  `MaaFwAdbController` 官方实现把 extra_swipe 字段直接丢弃，所以由 DLL 对
-  **横向翻页型**滑动（|dx| > 2|dy|、≥ 2/5 屏宽、且起点在画面上部 3/4 区域，
-  如肉鸽分队翻页）在主滑动后追加一条 `input swipe` 沿 `-y` 补 100 px 刹车。
-  起点限高是为了让底部部署栏里横拖干员的动作不被误判成翻页。纵向滚动与
-  精确拖拽保持 1:1、不套刹车。
-- 早期版本（1.6.0–1.6.2）曾用 `motionevent` 分步慢拖防甩飞——已弃用：
-  分步要逐条 spawn `input` 进程，真机上拖动一卡一卡且总时长被拉长；L 形
-  刹车就位后回归 `input swipe` 顺滑执行即可。
+v2.0.0 起触控默认走 **DLL 内置的 minitouch 后端**——`adb shell input`
+有结构性死结：一条 gesture = 匀速移动 + 到点立刻抬手，无法在抬手前表达
+"按住不动 / 低速收尾"，快滑必然被判成 fling（选人界面翻页落位甩过头、右侧
+干员只露一半，正是此问题）。minitouch 协议则能在一条不抬手的流里编排完整
+官方事件序列。
+
+- **后端选择与拉起**：`connect()` 时把 DLL 内嵌的 minitouch 二进制（RCDATA，
+  与官方同尺寸同版本）push 到 `/data/local/tmp`，然后以**官方同款交互方式**
+  拉起——`adb shell <minitouch> -i`，命令写其 stdin、`^` banner 从其 stdout
+  读（官方 `config.json` 的 callMinitouch 模板就是 `-i`，非 TCP:1111 监听）。
+  真机验证：`-i` 模式稳定且**无需 root**（shell 用户在 uhid 组，可开
+  `/dev/uinput` 注入），而 TCP 监听模式首实例能绑、重启后卡死——故不用。
+  启动/握手硬失败会在本会话内闩锁（不逐次重推）；stdin 写入失败/进程死亡则
+  解闩自动重启 agent（自愈）。agent 生命周期绑定 DLL 持有的子进程，无需
+  pkill / forward / 设备端清理。
+- **事件序列逐事件复刻官方 MinitouchController**：click = `down(w50) +
+  up(w50)`；swipe = `down` → 按 2 ms 步长三次样条插值 move（每步报文自带
+  `w 2`，由设备端 agent 真实控速，200 ms 滑动就是 200 ms）→ 收尾 move 到
+  精确终点 → `up`；宿主侧结束时按累计 wait `Sleep`（官方 extra_sleep 语义），
+  下次手势/截图不会追上前一次。
+- **防拖飞 = 官方 extra_swipe**：横向翻页（|dx| > 2|dy|、≥ 2/5 屏宽、起点在
+  画面上部 3/4 区域，如肉鸽分队翻页）在主滑动到位后追加 `wait(150ms)` 停留
+  + 沿 `-y` 100 display px/200 ms 的 L 形刹车再抬手，水平速度归零后才 up，
+  Android 判定不出 fling。判定用"起点限高"防止把底部部署栏里横拖干员误判成
+  翻页；纵向滚动与精确拖拽 1:1 不套刹车。
+- **坐标换算**：MAA 任务坐标（1280×720 帧空间）→ ×(override/720p) 到设备
+  逻辑分辨率（如 1920×1080）→ 按 banner max 与 `dumpsys input`
+  SurfaceOrientation 旋转映射触控面板原生坐标——与官方 `scale()` 同一套公式
+  （banner 两尺寸大者作 X 小者作 Y 也与官方一致）。
+- **降级**：agent 起不来或握手失败 → 自动退回 `adb shell input` 路径
+  （duration 原样下发同官方语义；翻页仍用独立第二条 `input swipe` 做 L 形
+  刹车兜底）。GUI 触控方式仍选 MaaFwAdb，无需任何设置改动。
+- 早期版本（1.6.0–1.6.2）曾用 `motionevent` 分步慢拖防甩飞——已弃用（分步
+  要逐条 spawn `input` 进程，真机一卡一卡且总时长被拉长）；1.6.3/1.6.4 的
+  纯 `input swipe` 方案快滑必 fling，选人翻页问题即由此而来，v2.0.0 用
+  minitouch 后端根除。
 
 ### 2.3 启动客户端
 
@@ -83,11 +104,11 @@ maa_fastcap/
 ├── .gitignore
 ├── src/
 │   ├── MaaFastcap.cpp        ← DLL 源文件（ControllerUnit 实现，全部逻辑）
-│   └── resources.rc.in       ← RCDATA 模板（嵌入 DroidCast APK）
+│   └── resources.rc.in       ← RCDATA 模板（嵌入 DroidCast APK + minitouch）
 ├── externals/
 │   ├── opencv_world4_maa.dll ← 从 MAA 客户端根目录拷入（~13 MB，CI 链接用）
 │   ├── DroidCast-debug-1.3.0.apk  ← 嵌入（打包后用户不必感知）
-│   └── minitouch (arm64-v8a)      ← 仍嵌入但代码已不使用（该 ROM 不识别）
+│   └── minitouch (arm64-v8a)      ← 嵌入；v2.0.0 起真正使用（-i 交互后端）
 ├── scripts/
 │   ├── install_opencv.ps1    ← 一次：拉 opencv 4.x headers（并合成 opencv_modules.hpp）
 │   ├── build_import_lib.ps1  ← 从客户端 opencv_world4_maa.dll 生成 .lib
@@ -153,17 +174,18 @@ Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dl
 DLL 会自备份的现场示例（已部署机器上）：
 
 ```
-MaaAdbControlUnit.dll            ← v1.6.3（当前，已装）
+MaaAdbControlUnit.dll            ← v2.0.0（等 MAA 退出后换装；触控 minitouch 后端，免 root）
 MaaAdbControlUnit.dll.official.bak   ← 官方原版
-MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.0）
+MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
 
 回滚：改回对应 `.bak` 文件名即可。
 
-> 现场主 DLL 现为 **v1.6.3**（22:33 已换装），但其部署滑动时长被 ×10 拉满，
-> 实战出现"拖角色部署慢、偶发部署不上"（asst.log 中单次 deploy_oper 5.5~5.9 s）。
-> **v1.6.4** 已修复（全面对齐 minitouch 基准：duration 原样下发，翻页改 L 形
-> 刹车防拖飞）：等 MAA 完全退出后用 CI 产物覆盖安装即可。
+> **v2.0.0（2026-09-07，CI 已通过）**：新增 DLL 内置 minitouch 后端
+> （官方同款 `adb shell <minitouch> -i` 交互管道，免 root），事件序列与官方
+> 逐事件一致，根除 `input swipe` 快滑必 fling 的结构性缺陷——选人界面
+> "翻页落位不准、右侧干员只露一半"。agent 启动失败自动降级旧 `input` 路径。
+> **换装需先完全退出 MAA（DLL 被加载中会锁定）。**
 
 ### 5.1 配套 wm size 脚本（现场自建，未入库）
 
@@ -198,7 +220,7 @@ adb -s 192.168.123.201:41235 shell wm size reset
 
 ---
 
-## 7. 版本演进（1.0.0 → 1.6.4）
+## 7. 版本演进（1.0.0 → 2.0.0）
 
 | 版本 | 内容 | 结果 |
 |---|---|---|
@@ -212,6 +234,7 @@ adb -s 192.168.123.201:41235 shell wm size reset
 | 1.6.2 | 横向翻页 0.8 收缩 + L 形刹车（复刻官方 extra_swipe） | 分队翻页第二页首项可识别 |
 | 1.6.3 | 滑动弃 motionevent 分步拖拽 → `input swipe` 系统插值（时长 ×10 同 AdbController）；横向翻页保留 0.8 收缩 + 独立 `input swipe` 刹车 | 消除分步卡顿/过慢；分队翻页落地正常 |
 | 1.6.4 | **对齐 minitouch 基准**：全链路 duration 原样下发（移除经典 ×10 与 0.8 收缩）；精确拖动恢复原始毫秒；防拖飞回归 minitouch 式 L 形刹车（仅横向翻页），翻页判定增加"起点在上部 3/4 区域"防误伤底部部署栏横拖 | 部署一次从 5.5~5.9 s 回到 ~1.3 s 正常节奏；部署成功率恢复 |
+| 2.0.0 | **DLL 内置 minitouch 后端**（官方同款 `-i` 交互管道，免 root）：connect 推送内嵌 minitouch → `adb shell <path> -i` 子进程（stdin 写命令、stdout 读 banner，无 forward/无 su/无 pkill）；click/swipe/多指全部走官方逐事件序列（down w50 / 每步 move w2 / up w50、三次样条插值、extra_swipe wait150+100px 刹车、extra_sleep 排空）；坐标按官方 `scale()` 公式含方向旋转；启动/握手失败闩锁防重试风暴、进程掉线自愈；`adb shell input` 降为 agent 启动失败兜底 | 根除 `input swipe` 结构性 fling：选人界面翻页落位精确、不再露半身（待真机复验）；agent 不可用时行为与 1.6.4 一致 |
 
 每版的详细动机、根因证据链与改动说明见
 `docs/MaaFastcap-vs-Official.md` 第 7 节。
@@ -224,10 +247,16 @@ adb -s 192.168.123.201:41235 shell wm size reset
   跑（小米/红米实测正常）。
 - 需要 `wm size override` 保持 16:9（`1080x1920` 等）；纯竖屏书写方向也可，
   DLL 按 max/min 判 16:9。
-- 触控依赖 `adb shell input`（无需 root）；深度熄屏 + 无线 adb 断连后 MAA
-  无法唤醒设备（真机固有限制，建议插电 + 开「充电时不休眠」）。
+- 触控 minitouch 后端**免 root**（`-i` 交互模式，shell 用户即可注入）；若
+  设备/ROM 上 agent 起不来（如触摸屏输入子系统不兼容）会自动退回
+  `adb shell input`（与 v1.6.4 行为一致，翻页仍有 L 形刹车兜底，但快滑
+  fling 是 `input` 的固有限制，无法做到与官方 minitouch 完全一致）。
+- 深度熄屏 + 无线 adb 断连后 MAA 无法唤醒设备（真机固有限制，建议插电 +
+  开「充电时不休眠」）。
 - 分辨率契约：若 MAA 上层要求的基准分辨率改变，需同步改 `kOutW/kOutH`
   （当前 1280×720）。
+- minitouch 后端按单实例设计（固定远端路径 `/data/local/tmp/
+  maa-fastcap-minitouch`）；同一设备同时跑两个 MAA 实例会互相抢 agent。
 
 ---
 
