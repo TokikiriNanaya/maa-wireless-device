@@ -181,11 +181,19 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 
 回滚：改回对应 `.bak` 文件名即可。
 
-> **v2.0.0（2026-09-07，CI 已通过）**：新增 DLL 内置 minitouch 后端
-> （官方同款 `adb shell <minitouch> -i` 交互管道，免 root），事件序列与官方
-> 逐事件一致，根除 `input swipe` 快滑必 fling 的结构性缺陷——选人界面
-> "翻页落位不准、右侧干员只露一半"。agent 启动失败自动降级旧 `input` 路径。
-> **换装需先完全退出 MAA（DLL 被加载中会锁定）。**
+> **v2.0.1（2026-09-07，热修复）**：修坐标链。v2.0.0 的 mt_xy 把 vtable 任务
+> 坐标先 × wm override 再用 banner max_x 缩放，导致 panel X 值超出 fts_ts 原生
+> X 轴 max=8639，InputReader 直接 drop 所有注入事件——MAA 日志可见反复点
+> Terminal 按钮（exec_times 1→10）游戏纹丝不动。**改回 `Minitoucher::scale()`
+> 同款公式**：mt_xy 直接吃 1280x720 任务坐标，xs=max_x/kOutW、ys=max_y/kOutH，
+> orientation 由 InputDispatcher 自动旋转处理。**换装 v2.0.1 即可恢复触控**
+> （v2.0.0 DLL 现场已存在 `MaaAdbControlUnit.dll.2.0.0.bak` 备份可回滚）。
+
+> **v2.0.0（2026-09-07，已被 v2.0.1 热修复替换）**：首次在 DLL 内置 minitouch
+> 后端（官方同款 `adb shell <minitouch> -i` 交互管道，免 root），事件序列与官方
+> 逐事件一致，但坐标映射公式用错了 wm override 二次缩放，导致该设备所有点击
+> 被 InputReader drop——见 v2.0.1 修复。**换装需先完全退出 MAA（DLL 被加载中
+> 会锁定）。**
 
 ### 5.1 配套 wm size 脚本（现场自建，未入库）
 
