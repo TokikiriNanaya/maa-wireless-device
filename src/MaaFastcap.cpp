@@ -99,20 +99,33 @@ constexpr int kDroidCastPort = 53516;
 constexpr int kDroidCastConnectTimeoutMs = 1000;
 constexpr int kJpegHttpTimeoutMs = 8000;
 
-// Swipe pacing mirrors MAA's ADB recipe — the DLL *is* the `input swipe`
-// backend the GUI TouchModeTip warns about (see below). Upstream
-// AdbController::swipe sends the task duration multiplied by
-// adbSwipeDurationMultiplier (default 10.0), so a 200ms flip task becomes a
-// deliberate ~2s pull; a fast lift is exactly what makes adb-input lists
-// fling. Gestures with duration<=0 omit the argument and fall back to
-// `input swipe`'s built-in duration. One system-interpolated gesture replaces
-// the old per-step motionevent drag (choppy and slow on real devices).
-constexpr double kAdbSwipeDurationMultiplier = 10.0;
+// Swipe pacing follows MAA's authoritative touch recipe for this pipeline —
+// the minitouch controller (src/MaaCore/Controller/MinitouchController.cpp).
+// Minitouch (and maatouch, its sibling protocol) execute the task duration
+// VERBATIM: interpolated move events over `duration ? duration : 200` ms —
+// no multiplier is ever applied. The classic AdbController `input swipe`
+// template's ×10 (adbSwipeDurationMultiplier) and its 0.8 X-distance shrink
+// are adb-input-only compensation, NOT the reference behaviour of the unit
+// pipeline this DLL lives in. Precise drags (battle deploy 300-450ms, facing
+// flicks 150ms, scrolling) must keep their raw authored pace: a slow
+// multi-second pull is exactly what made battle deploys drag and
+// intermittently fail to land.
+//
+// Minitouch's anti-fling mechanism is NOT a slow pull: it lands fast at the
+// target, dwells (minitouchSwipeExtraEndDelay=150ms), then drags ~100px up
+// the -y axis (minitouchExtraSwipeDist=100 / minitouchExtraSwipeDuration=200)
+// before lifting — killing residual list momentum. MaaFwAdbController drops
+// the extra_swipe flag before it reaches us, so the DLL re-derives the brake
+// from gesture shape for horizontal page flips only (see page_flip below).
+// Duration<=0 omits the argument -> `input swipe` built-in duration.
+constexpr int kExtraSwipeDistPx = 100;  // upstream minitouchExtraSwipeDist (scaled-space px)
+constexpr int kExtraSwipeDurMs = 200;   // upstream minitouchExtraSwipeDuration
 
 // Horizontal page-flip handling for shell-input backends, mirroring MAA's
-// ADB touch recipe (the only upstream task that needs it is the roguelike
-// squad list, `Roguelike@SquadSlowlySwipeToTheRight`, specialParams=[200,1,3,0]
-// where index 1 == extra_swipe=true — see ProcessTask.cpp special_params).
+// minitouch extra_swipe recipe (the only upstream task that needs it is the
+// roguelike squad list, `Roguelike@SquadSlowlySwipeToTheRight`,
+// specialParams=[200,1,3,0] where index 1 == extra_swipe=true — see
+// ProcessTask.cpp special_params).
 //
 // MAA's GUI TouchModeTip says it verbatim:
 //   "ADB Input 的滑动容易拖飞，为此滑动速度会设置得非常慢，且滑动距离
@@ -120,23 +133,18 @@ constexpr double kAdbSwipeDurationMultiplier = 10.0;
 //    页面在该模式下会拖飞。额外滑动是主滑动结束后沿垂直方向追加一小段
 //    的｢刹车｣滑动（轨迹类似拐 90° 的 L 形），用于抵消列表惯性。"
 //
-// Upstream implements this as:
-//  1) ControlScaleProxy::swipe(Rect,..) for ControllerType::Adb shortens the
-//     horizontal travel: rand_p2.x = rand_p1.x - int(x_dist * 0.8)
-//     ("同样的参数 ADB 总是划过头，糊点屎进来",
-//      adbSwipeXDistanceMultiplier defaults to 0.8). MaaFwAdb maps to
-//     ControllerType::MaaFwAdb, so this shrink never reaches us.
-//  2) AdbController::swipe then appends an "extra" braking swipe from the
-//     endpoint straight up the -y axis (x2,y2) -> (x2, y2 - 100) to kill the
-//     fling before the finger lifts ("adb有bug…额外做一个短程滑动，把之前的
-//     停下来"). MaaFwAdbController::swipe discards extra_swipe entirely.
-//
-// We reproduce BOTH on our side, but only for horizontal page flips
-// (|dx| dominant and large) so vertical scrolling / precise drags keep their
-// exact 1:1 travel like upstream's Point-based swipes.
-constexpr double kAdbSwipeXDistanceMultiplier = 0.8;
-constexpr int kExtraSwipeDistPx = 100;  // upstream adb_extra_swipe_dist (scaled-space px)
-constexpr int kExtraSwipeDurMs = 200;   // brake-swipe duration (upstream adb_extra_swipe_duration when enabled)
+// Upstream minitouch recipe:
+//   MinitouchController::swipe -> minitouch_move(x1,y1, x2,y2, rawDuration)
+//     if (extra_swipe && minitouch_extra_swipe_duration > 0) {
+//         wait(minitouch_swipe_extra_end_delay=150ms);      // dwell at end
+//         minitouch_move(x2,y2, x2, y2 - extra_dist=100, extra_duration=200);
+//     }
+//     up();
+// MaaFwAdbController::swipe discards extra_swipe entirely, so we re-derive
+// the brake from gesture shape: horizontal page flips (|dx| dominant, >=2/5
+// screen width, start point in the upper 3/4 of the screen) get the L-shape
+// brake as a second `input swipe`; vertical scrolling / precise drags keep
+// their exact 1:1 travel and raw duration like minitouch.
 
 // Screencap self-heal: rate-limit channel repairs so we don't hammer the
 // phone while it is genuinely unreachable.
@@ -663,26 +671,25 @@ public:
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
         const int X1 = dev_x(x1), Y1 = dev_y(y1);
-        int X2 = dev_x(x2);
+        const int X2 = dev_x(x2);
         const int Y2 = dev_y(y2);
 
-        // Horizontal page-flip heuristic: dx dominant (>2x dy) and at least
-        // ~2/5 of the device width. The only upstream task that requests the
-        // extra brake is the squad-list flip (dx=-1160, dy=0,
-        // Roguelike@SquadSlowlySwipeToTheRight) and MAA drops the extra_swipe
-        // flag before it reaches us (MaaFwAdbController::swipe), so gating on
-        // shape keeps the brake away from vertical scrolls and precise drags.
+        // Brake gate (re-derives MAA's lost extra_swipe flag): horizontal
+        // page flip — dx dominant (>2x dy), at least ~2/5 of the device
+        // width, and the finger must START in the upper ~3/4 of the screen.
+        // The only upstream task that needs the brake is the squad-list flip
+        // (dx=-1160, dy=0, y≈310, Roguelike@SquadSlowlySwipeToTheRight).
+        // Gating on shape + start zone keeps the brake away from vertical
+        // scrolls, precise drags, and the battle bottom-bar: an operator
+        // dragged horizontally out of the deployment bar to a far tile starts
+        // at y≈590+ (dev y≈885+) and must NOT be treated as a list flip.
         const long long dx = (long long)X2 - X1;
         const long long dy = (long long)Y2 - Y1;
         const long long dev_w = m_override_w ? m_override_w : kOutW;
+        const long long dev_h = m_override_h ? m_override_h : kOutH;
         const bool page_flip = std::llabs(dx) > 2 * std::llabs(dy) &&
-                               std::llabs(dx) >= dev_w * 2 / 5;
-
-        if (page_flip) {
-            // (1) upstream 0.8 shrink of the horizontal travel — keep the next
-            // page's leading item fully on screen instead of half off the edge.
-            X2 = X1 + (int)(dx * kAdbSwipeXDistanceMultiplier);
-        }
+                               std::llabs(dx) >= dev_w * 2 / 5 &&
+                               Y1 <= dev_h * 3 / 4;
 
         if (X1 == X2 && Y1 == Y2) {
             // Zero-length swipe == tap at the target point.
@@ -690,25 +697,24 @@ public:
             return adb_shell("input tap " + std::to_string(X2) + " " + std::to_string(Y2), out);
         }
 
-        // (0) Duration mirrors upstream AdbController::swipe for an `input
-        // swipe` backend: task durations are multiplied by
-        // adbSwipeDurationMultiplier (10), so the 200ms squad-flip task
-        // becomes a deliberate ~2s pull whose release velocity is ~0 (no
-        // fling). duration<=0 omits the argument -> `input swipe` built-in
-        // duration. The system interpolates the whole gesture, so motion is
-        // fluid — no per-step shell spawns, no stutter.
+        // (0) Duration: raw task millisecond, matching minitouch/maatouch —
+        // move events over exactly `duration` ms, no multiplier. This keeps
+        // precise drags (operator deployment 300-450ms, facing flicks 150ms)
+        // at their authored pace. duration<=0 omits the argument ->
+        // `input swipe` built-in duration. The system interpolates the whole
+        // gesture, so motion is fluid — no per-step shell spawns, no stutter.
         std::string dur_arg;
         if (duration > 0) {
-            dur_arg = " " + std::to_string((long long)(duration * kAdbSwipeDurationMultiplier));
+            dur_arg = " " + std::to_string(duration);
         }
 
         std::string cmd = "input swipe " + std::to_string(X1) + ' ' + std::to_string(Y1) +
                           ' ' + std::to_string(X2) + ' ' + std::to_string(Y2) + dur_arg;
         if (page_flip) {
-            // (2) upstream extra braking swipe: a second short drag from the
-            // main endpoint straight up the -y axis (L-shape) so the last
-            // horizontal velocity is killed before the list can keep moving
-            // past the aimed page (AdbController issues it as its own command).
+            // (2) minitouch-style L-shape brake: a second short drag from the
+            // main endpoint straight up the -y axis so the list's residual
+            // momentum dies before the next page can keep gliding past the
+            // aimed item (MinitouchController issues it as its own gesture).
             const int brake_dist = (int)((long long)kExtraSwipeDistPx * m_override_h / kOutH);
             const int BY = std::max(0, Y2 - brake_dist);
             if (BY < Y2) {
@@ -1070,7 +1076,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-1.6.3";
+    return "MaaFastcap-1.6.4";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(

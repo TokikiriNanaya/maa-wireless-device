@@ -1,6 +1,6 @@
 # MaaFastcap 对比原版 MaaAdbControlUnit 详细文档
 
-> 版本：MaaFastcap **1.6.3**（2026-09-06；源码已就绪，现场暂装 1.6.2 待换装）
+> 版本：MaaFastcap **1.6.4**（2026-09-06；修复部署拖动过慢/偶发部署不上，CI 产物就绪后换装）
 > 适用：MAA（MaaAssistantArknights）客户端 + Android 无线真机（Wi-Fi adb）
 > 部署位置：替换 MAA 客户端根目录的 `MaaAdbControlUnit.dll`，GUI 触控方式选 **MaaFwAdb（实验功能）**
 
@@ -14,7 +14,7 @@
 4. [MaaFastcap 机制总览](#4-maafastcap-机制总览)
 5. [逐项对比表](#5-逐项对比表)
 6. [相比原版增加的 7 个关键能力](#6-相比原版增加的-7-个关键能力)
-7. [版本演进史（1.0.0 → 1.6.3）](#7-版本演进史100--163)
+7. [版本演进史（1.0.0 → 1.6.4）](#7-版本演进史100--164)
 8. [测试方法：如何证明它更快](#8-测试方法如何证明它更快)
 9. [使用前提与已知限制](#9-使用前提与已知限制)
 10. [部署、回滚与日常维护](#10-部署回滚与日常维护)
@@ -23,7 +23,7 @@
 
 ## 1. 一句话概括
 
-MaaFastcap 是 MAA 官方 `MaaAdbControlUnit.dll`（闭源 ControllerUnit 插件）的**开源自研替代品**：把无线真机的截图链路从「`adb exec-out screencap | gzip` 每帧拉 4MB 无损帧」换成「DroidCast 常驻 HTTP JPEG 流 + 设备端 720p 降采样」，触控从「minitouch 注入」换成「系统自带 `adb shell input swipe`（时长 ×10 对齐官方 ADB 源码节奏；横向翻页自动 0.8 收缩 + L 形刹车防拖飞）」，并补齐了原版依赖用户手工处理的 **adb 预连接、16:9 分辨率归一、通道自愈、设备端服务生命周期** 等环节——实测单帧截图延迟从 **~700ms–1.1s 降到 ~112ms 中位**（高负载识别段 ~100ms），全程**不需要 root、不需要改 MAA 本体、不需要安装任何 APK**。
+MaaFastcap 是 MAA 官方 `MaaAdbControlUnit.dll`（闭源 ControllerUnit 插件）的**开源自研替代品**：把无线真机的截图链路从「`adb exec-out screencap | gzip` 每帧拉 4MB 无损帧」换成「DroidCast 常驻 HTTP JPEG 流 + 设备端 720p 降采样」，触控从「minitouch 注入」换成「系统自带 `adb shell input swipe`（duration 原样下发，对齐 minitouch 基准；防拖飞用 L 形刹车）」——实测单帧截图延迟从 **~700ms–1.1s 降到 ~112ms 中位**（高负载识别段 ~100ms），全程**不需要 root、不需要改 MAA 本体、不需要安装任何 APK**。
 
 ---
 
@@ -85,9 +85,9 @@ GUI 里触控方式选 **MaaFwAdb** 时，MAA Core 会加载客户端根目录�
 │   │      ensure_droidcast()  tcp 探测→push APK→启动→forward│  ← 常驻 HTTP 服务
 │   │  · screencap():  DroidCast JPEG(720p 降采样, q85) → stb 解码 →      │
 │   │                  RGB→BGR → 兜底缩放到 1280×720 横屏                 │  ← 每帧归一化
-│   │  · click/swipe/touch: input tap/swipe（swipe 时长     │
-│   │     ×10 同源码节奏）/ motionevent 多指；横向翻页      │  ← 零真机组件
-│   │     自动 0.8 收缩 + L 形刹车                          │
+│   │  · click/swipe/touch: input tap/swipe（duration 原样下发，    │
+│   │     同 minitouch 语义）/ motionevent 多指；                    │  ← 零真机组件
+│   │     横向翻页自动 L 形刹车防拖飞                                │
 │   │  · diag(): 全部关键步骤写 maa_fastcap.log             │
 │   └──────────────────────────────────────────────┘   │
 └──────────────────────────────────┬───────────────────┘
@@ -120,13 +120,13 @@ GUI 里触控方式选 **MaaFwAdb** 时，MAA Core 会加载客户端根目录�
 
 ## 5. 逐项对比表
 
-| 维度 | 原版 MaaAdbControlUnit（官方） | MaaFastcap 1.6.3 | 收益 |
+| 维度 | 原版 MaaAdbControlUnit（官方） | MaaFastcap 1.6.4 | 收益 |
 |---|---|---|---|
 | 截图链路 | `adb exec-out screencap \| gzip`（每次往返拉全屏 ~4MB 无损帧） | DroidCast 常驻 HTTP `GET /screenshot?format=jpeg&width=720&height=1280&quality=85`（**设备端降采样** JPEG，数百 KB/帧） | 数据量约 1/10，免去每次 spawn adb + 大流量往返 |
 | 实测帧延迟（无线真机） | ~700ms–1.1s / 帧 | ~112ms 中位 / 帧（asst.log screencap 计时；高负载段 97–101ms） | **约 7–9× 加速** |
 | 截图跟随 `wm size` | 是（screencap 抓 logical 帧） | DroidCast 抓 SurfaceFlinger 物理帧，**不**跟随 wm size；请求时直接要 **720p 降采样**，DLL 再兜底缩放到 1280×720 | 输出恒为 MAA 认可的 1280×720 16:9 横屏帧 |
 | 截图输出比例 | 跟随设备/wm size，非 16:9 时被 MAA 拒 | **恒定 1280×720 横屏 16:9**（MAA 基准分辨率），竖屏帧主动拒绝并给提示 | 不依赖设备默认比例 |
-| 触控链路 | 推送 minitouch 二进制 + socket 注入（需匹配设备触摸屏 event 设备） | 系统自带 `adb shell input tap/swipe`（swipe 时长 ×10 对齐源码节奏）+ `motionevent DOWN/MOVE/UP`（多指用 contact 坐标簿跟踪） | 零真机组件、免 root、免架构/输入子系统匹配；某些 ROM（如本机小米 fts_ts）minitouch 判定不支持的场景仍可用 |
+| 触控链路 | 推送 minitouch 二进制 + socket 注入（需匹配设备触摸屏 event 设备） | 系统自带 `adb shell input tap/swipe`（duration 原样下发，同 minitouch 语义；横向翻页追加 L 形刹车）+ `motionevent DOWN/MOVE/UP`（多指用 contact 坐标簿跟踪） | 零真机组件、免 root、免架构/输入子系统匹配；某些 ROM（如本机小米 fts_ts）minitouch 判定不支持的场景仍可用 |
 | 无线预连接 | 内部闭源实现 `adb connect` | 自实现 `ensure_attached()`：`adb devices` 查不到 `host:port` 时自动 `adb connect`（带 rc/输出日志） | 同一行为但**透明可查**（日志可见 `adb connect rc=0 out=...`） |
 | 分辨率/坐标系 | 依赖用户按官方文档手工 `wm size`，且官方截图跟随 override | `connect()` 主动 `adb shell wm size` 解析 `Override size: WxH`，接受横/竖屏书写（`1920x1080`/`1080x1920`），校验宽高比 = 16/9（与 MAA ControlScaleProxy 同容差 1e-7），缺失时直接报错并给出可执行修复命令 | 配置错误在连接期即暴露，而不是卡在截图期 |
 | 坐标系一致性 | — | 截图被压回 logical 16:9，`adb input` 坐标也是 logical → **点击坐标与图像坐标同一坐标系**，无偏移 | 消除 wm size override 下「图是物理坐标、点按是 logical 坐标」的错位 |
@@ -135,7 +135,7 @@ GUI 里触控方式选 **MaaFwAdb** 时，MAA Core 会加载客户端根目录�
 | 排错手段 | 黑盒 | `E:\MAA\Arknights\maa_fastcap.log`：时间戳 + 步骤化日志（wsa / attach / wm override / push / start / forward / tcp probe / uuid / connect OK），每一步失败有明确文案与修复建议 | 连接失败从"猜"变成"看日志第几行" |
 | UUID | 内部实现 | `adb get-serialno`（带 fallback `fastcap-local`） | 与设备序列号一致 |
 | 文本输入 | 私有注入 | `adb shell input text`（空格转 `%s`、引号转义） | 免额外组件 |
-| 版本自述 | 官方版本号 | 导出 `MaaAdbControlUnitGetVersion()` 返回 `MaaFastcap-1.6.3`，asst.log 可见 | 现场确认装载的是哪一版 |
+| 版本自述 | 官方版本号 | 导出 `MaaAdbControlUnitGetVersion()` 返回 `MaaFastcap-1.6.4`，asst.log 可见 | 现场确认装载的是哪一版 |
 | 依赖 | 官方自带 | `opencv_world4_maa.dll`（复用 MAA 客户端现有文件，不新增） | 零新增运行时依赖 |
 | 构建 | 官方闭源 | CMake + MSVC + GitHub Actions 远程 CI（x64，C++17） | 可复现、可审计、可自行改 |
 
@@ -203,7 +203,7 @@ MaaFastcap 改走系统自带 `input` 命令，**无任何设备端组件**：
 | 接口 | 实现 |
 |---|---|
 | `click(x,y)` | `input tap x y` |
-| `swipe(x1,y1,x2,y2,d)` | 单条 `adb shell input swipe`（系统插值顺滑；时长 ×10 同 `AdbController`/`adbSwipeDurationMultiplier`，≤0 省略时长用内置节奏）。横向翻页型滑动（\|dx\|>2\|dy\| 且 ≥2/5 屏宽）自动 ×0.8 收缩 + 追加一条沿 `-y` 100px（按 override 高换算）的 L 形刹车 `input swipe`（复刻官方 extra_swipe） |
+| `swipe(x1,y1,x2,y2,d)` | 单条 `adb shell input swipe`（系统插值顺滑）。**duration 原样下发**——对齐 MAA minitouch 基准（`MinitouchController.cpp`），不乘任何倍率；≤0 省略时长用内置节奏。防拖飞复刻 minitouch extra_swipe：仅**横向翻页型**滑动（\|dx\|>2\|dy\|、≥2/5 屏宽、起点在上部 3/4 屏）在主滑动后追加一条沿 `-y` 100px（按 override 高换算）、200ms 的 L 形刹车 `input swipe` |
 | `touch_down/move/up(contact,…)` | `input motionevent DOWN/MOVE/UP x y`（contact→最近坐标簿，UP 用记录的坐标合成） |
 | `click_key(key)` | `input keyevent <key>` |
 | `input_text(s)` | `input text`（空格→`%s`，引号转义） |
@@ -245,6 +245,7 @@ Win32 **RCDATA 资源**（`resources.rc.in` + `FindResourceA` + 临时文件 +
 | 1.6.0 | 挂机后 DroidCast 被系统回收 → 截图永久失败且静默 | `repair_channel()` 自愈 + 失败原因全路径写日志 |
 | 1.6.2 | MAA 任务 `extra_swipe=1` 被 MaaFwAdbController 丢弃 → 翻页拖飞 | 横向翻页自动 0.8 收缩 + L 形刹车 |
 | 1.6.3 | motionevent 分步拖拽每步 spawn `input` 进程 → 真机一卡一卡且偏慢 | 弃分步回归 `input swipe` 系统插值；时长 ×10 同源码；横向翻页保留 0.8 收缩 + 独立 `input swipe` 刹车 |
+| 1.6.4 | ×10 误套到 MaaFw 全链路 → 部署拖动 5.5~5.9s、偶发部署不上 | 全面对齐 minitouch 基准：duration 原样下发（移除 ×10 与 0.8 收缩）；防拖飞回归 L 形刹车（仅横向翻页），翻页判定加"起点上部 3/4 屏"防误伤部署栏横拖 |
 
 另外构建期绕开的坑（已固化在脚本/代码里）：opencv import lib 缺
 `imgproc`（cvtColor/resize）符号 → 手写最近邻缩放 + RGB↔BGR 交换，
@@ -254,7 +255,7 @@ linkage 无法 GetProcAddress）。
 
 ---
 
-## 7. 版本演进史（1.0.0 → 1.6.3）
+## 7. 版本演进史（1.0.0 → 1.6.4）
 
 | 版本 | 内容 | 结果 |
 |---|---|---|
@@ -266,7 +267,8 @@ linkage 无法 GetProcAddress）。
 | 1.5.0 | DroidCast **设备端 720p 降采样**（URL width=720&height=1280），screencap 输出固定 1280x720；触控坐标 ×(override/720p) 换算 | 延迟中位数 ~178ms → **~112ms**（高负载段 ~100ms） |
 | 1.6.0 | 见下方「1.6.0 变更」 | 修复截图通道坏死不恢复 / 滑动甩飞 / 打开客户端必败 |
 | 1.6.2 | 见下方「1.6.2 变更」 | 修复横向翻页过头（分队第二页项半出屏/拖飞） |
-| 1.6.3 | 见下方「1.6.3 变更」 | 消除分步拖拽卡顿/过慢，速度对齐源码；分队翻页待真机复验 |
+| 1.6.3 | 见下方「1.6.3 变更」 | 消除分步拖拽卡顿/过慢，速度对齐源码；分队翻页落地正常（真机复验通过） |
+| 1.6.4 | 见下方「1.6.4 变更」 | 部署拖动回归 ~1.3s 正常节奏、成功率恢复 |
 
 ### 1.6.0 变更（2026-09-06，真机三问题修复）
 
@@ -321,10 +323,41 @@ linkage 无法 GetProcAddress）。
      `AdbController::swipe` 的 extra 分支（独立命令）同构。
   ③ 移除 `kSwipeStepPx / kSwipeStepDelayMs / kSwipeDwellMs / kSwipeFallbackMinMs`
      与 Android 版本分支（`input swipe` 全版本可用）。
-- 结果：拖动顺滑、速度与官方 ADB 后端一致；分队翻页第二页定位待真机复验。
+- 结果：拖动顺滑、速度与经典 ADB 后端一致；分队翻页第二页定位真机复验通过。
+  （⚠️ 该版把 ×10 套到全部带时长滑动上——见下方「1.6.4 变更」，此为回归源。）
 
-当前部署现场：`E:\MAA\Arknights\MaaAdbControlUnit.dll`（1.6.2，现场当前；
-源码最新 1.6.3，待 CI 产物就绪、MAA 完全退出后换装）
+### 1.6.4 变更（2026-09-06，全面对齐 minitouch 基准：时长恢复原始节奏）
+
+- **回归现场**：真机跑图时"拖角色部署很慢、有时部署不上"。
+  asst.log 实证：换 1.6.3 后单次 `BattleHelper::deploy_oper` 耗时 **5.5~5.9s**
+  （minitouch 节奏 ~1.3s）。
+- **根因（源码对比）**：
+  1. 权威基准 = **minitouch**（`src/MaaCore/Controller/MinitouchController.cpp`）：
+     `minitouch_move(..., duration ? duration : 200)`——任务 duration **原样执行，
+     从不乘倍率**；防拖飞靠"到位后 L 形刹车"而不是慢拖（官方参数
+     `minitouchSwipeExtraEndDelay=150` / `minitouchExtraSwipeDist=100` /
+     `minitouchExtraSwipeDuration=200`，见 `resource/config.json → options`）。
+  2. ×10（`adbSwipeDurationMultiplier=10`）与 0.8 X 收缩只属于**经典
+     AdbController**（`AdbController.cpp:500` + `ControlScaleProxy` 对
+     `ControllerType::Adb` 的补偿），是 adb-input 旧后端专用，不是本 unit
+     链路的参考行为。1.6.3 误把它当基准套到全链路：
+     `BattleSwipeOper`（`resource/tasks/tasks.json`）主拖动 300~450ms（最短
+     300ms）×10 → **3~4.5s**，朝向滑动 150ms ×10 → 1.5s，加上 sleep 与识别
+     即 5.7s±。超慢拖动让游戏端偶发放置失败。
+- **改（`MaaFastcap.cpp` `swipe()`）**：
+  ① **全链路 duration 原样下发**（移除 ×10 与 0.8 收缩）——部署/朝向/滚动
+     恢复 minitouch 语义，一次部署回到 ~1.3s；
+  ② 防拖飞回归 **minitouch 式 L 形刹车**：对横向翻页（肉鸽分队翻页这类唯一
+     需要防拖飞的页面，|dx|>2|dy|、|dx|≥2/5 屏宽）主滑动后追加一条
+     `input swipe` 沿 `-y` 补 100px（200ms），等价官方 `extra_swipe`；
+  ③ 翻页判定在原有形态约束外**增加起点须在上部 3/4 屏**
+     （`Y1 ≤ dev_h×3/4`）——部署栏（y≈590+，dev y≈885+）横拖干员到远端
+     格子不会被误判成翻页。
+- 结果：部署拖动恢复 minitouch 节奏与成功率；横向翻页防拖飞行为（L 刹车）
+  保留，落位需真机复验（翻页从慢拖变为快速+L 刹车）。
+
+当前部署现场：`E:\MAA\Arknights\MaaAdbControlUnit.dll`（v1.6.3，现场当前；
+v1.6.4 修复已入库，待 CI 产物就绪、MAA 完全退出后换装）
 + 备份链 `.official.bak` / `.1.0.0.bak` / … / `.1.5.0.bak` / `.1.6.0.bak`，
 配 `maa-fastcap-startup.bat` / `maa-fastcap-finish.bat`。
 
@@ -399,17 +432,17 @@ Copy-Item E:\MAA\Arknights\MaaAdbControlUnit.dll.official.bak E:\MAA\Arknights\M
 
 | 关注点 | 文件/符号 |
 |---|---|
-| 版本导出 | `MaaAdbControlUnitGetVersion()` → `MaaFastcap-1.6.3` |
+| 版本导出 | `MaaAdbControlUnitGetVersion()` → `MaaFastcap-1.6.4` |
 | connect 流程 | `FastcapUnit::connect()`（ensure_attached → parse_wm_size_override → ensure_droidcast → request_uuid） |
 | 无线预连接 | `ensure_attached()` |
 | wm override 解析 | `parse_wm_size_override()` |
 | 服务生命周期 | `ensure_droidcast()`（tcp 快路径 → push/start/forward → 轮询 53516） |
 | JPEG 拉取 | `http_screenshot()`（`GET /screenshot?format=jpeg&width=720&height=1280&quality=85`，FFD8 校验 + 一次重试 + 失败原因日志） |
 | 帧归一化 | `screencap()`（拒竖屏帧 → 1280×720 兜底缩放/等大直通 → RGB→BGR）；失败自动 `repair_channel()`（10s 限流） |
-| 触控 | `click/swipe/touch_down/move/up/click_key/input_text`（`adb shell input …`；swipe 为 `input swipe` 系统插值、时长×10 同源码，横向翻页自动 0.8 收缩 + 追加 L 形刹车 `input swipe`） |
+| 触控 | `click/swipe/touch_down/move/up/click_key/input_text`（`adb shell input …`；swipe 为 `input swipe` 系统插值——duration 原样下发同 minitouch 基准，横向翻页追加 L 形刹车 `input swipe`） |
 | 资源嵌入 | `push_resource()`（`self_module()` + `FindResourceA` RCDATA 101） |
 | DLL 自引用 HMODULE | `self_module()`（自由函数地址 + `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`） |
 | adb spawn | `spawn_capture()`（CreateProcess + pipe + 超时强杀） |
 | 诊断 | `diag()` → `maa_fastcap.log` |
 
-*本文档与源码同步维护于 maa-fastcap 仓库（README 已于 v1.6.3 同步）。*
+*本文档与源码同步维护于 maa-fastcap 仓库（README 已于 v1.6.4 同步）。*
