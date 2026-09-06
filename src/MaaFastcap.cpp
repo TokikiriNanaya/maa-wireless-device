@@ -1053,16 +1053,6 @@ public:
         m_mt_wait_acc = 0;
     }
 
-    // Full minitouch click at a task-space point (1280x720). Official
-    // MinitouchController::click is exactly down() then up(); the 50ms press
-    // is the DefaultClickDelay embedded in each packet, and extra_sleep()=100ms.
-    bool mt_click_dev(int x, int y)
-    {
-        bool ok = mt_down(x, y, kMinitouchClickDelayMs) && mt_up(kMinitouchClickDelayMs);
-        if (ok) mt_drain();
-        return ok;
-    }
-
     // Full minitouch swipe at task-space points (1280x720), replicating
     // MinitouchController::swipe + SwipeHelper::interpolate_swipe:
     //   down(x1,y1) [w50]
@@ -1121,15 +1111,17 @@ public:
     bool click(int x, int y) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        // The minitouch backend scales task coordinates (1280x720) against
-        // the banner's max_x/max_y inside mt_xy() — do NOT pre-multiply by
-        // wm override (that would exceed the panel's X-axis max on fts_ts
-        // and silently drop the event). The input fallback below DOES use
-        // dev_x/dev_y because `input tap` is dispatched through the normal
-        // display-coord InputDispatcher path.
-        if (mt_ensure()) {
-            return mt_click_dev(x, y);
-        }
+        // click goes through the stock `input tap` (display dev_x/dev_y) rather
+        // than the minitouch uinput agent. Live-device evidence (v2.0.2 field
+        // test, 2026-09-07): on this Redmi K40 / Android 13 + gesture nav, taps
+        // injected through uinput inside the bottom gesture band (display
+        // y > ~90% — the rotated physical left edge, e.g. the stage-start
+        // "开始突袭/开始行动" button at dev 1765,987 / panel 744,17654) are
+        // silently dropped by the system, while `input tap` at the *same*
+        // physical point works (screen visibly advanced; 76%+ frame delta vs
+        // 0.16% for the uinput tap). A single tap has no interpolation/fling
+        // semantics, so input tap is bit-equivalent for click precision and is
+        // exactly what MAA's classic input backend always used for taps.
         std::string out;
         return adb_shell("input tap " + std::to_string(dev_x(x)) + " " + std::to_string(dev_y(y)), out);
     }
@@ -1155,8 +1147,9 @@ public:
                                y1 <= kOutH * 3 / 4;
 
         if (x1 == x2 && y1 == y2) {
-            // Zero-length swipe == tap at the target point.
-            if (mt_ensure()) return mt_click_dev(x2, y2);
+            // Zero-length swipe == tap at the target point. Route through
+            // `input tap` like click(): uinput taps inside the bottom gesture
+            // band are dropped on this device (see click() comment).
             std::string out;
             return adb_shell("input tap " + std::to_string(dev_x(x2)) + " " + std::to_string(dev_y(y2)), out);
         }
@@ -1607,7 +1600,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.2";
+    return "MaaFastcap-2.0.3";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
