@@ -1,0 +1,18 @@
+[2026-09-06 22:50:21][WARN] adb_address 为空, 游戏心跳检测将禁用
+[2026-09-06 22:50:21][WARN] GUI RunDirectly 未开启, 重启 MAA.exe 后不会自动续跑任务 (建议在 设置→启动设置 勾选)
+[2026-09-06 22:50:21][INFO] ==== dry-run: 只报告不动作 ====
+[2026-09-06 22:50:22][INFO] 检测结论: 冷却中 (since_action=1788706221s)
+[2026-09-06 22:50:22][INFO] asst.log 路径: E:\MAA\Arknights\debug\asst.log 存在=True
+[2026-09-06 22:50:22][INFO] 最新日志距今: 3s
+[2026-09-06 22:51:44][INFO] ==== dry-run: 只报告不动作 ====
+[2026-09-06 22:51:45][INFO] 检测结论: 冷却中 (since_action=0s)
+[2026-09-06 22:51:45][INFO] asst.log 路径: E:\MAA\Arknights\debug\asst.log 存在=True
+[2026-09-06 22:51:45][INFO] 最新日志距今: 7s
+[2026-09-06 22:51:58][INFO] ==== dry-run: 只报告不动作 ====
+[2026-09-06 22:51:59][INFO] 检测结论: MAA 未运行 (log_age=4s) -> 被动等待
+[2026-09-06 22:51:59][INFO] asst.log 路径: E:\MAA\Arknights\debug\asst.log 存在=True
+[2026-09-06 22:51:59][INFO] 最新日志距今: 5s
+[2026-09-06 22:53:02][INFO] ==== dry-run: 只报告不动作 ====
+[2026-09-06 22:53:03][INFO] 检测结论: MAA 未运行 (log_age=69s) -> 被动等待
+[2026-09-06 22:53:03][INFO] asst.log 路径: E:\MAA\Arknights\debug\asst.log 存在=True
+[2026-09-06 22:53:03][INFO] 最新日志距今: 69s
