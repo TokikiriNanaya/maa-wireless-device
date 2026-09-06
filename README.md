@@ -181,7 +181,19 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 
 回滚：改回对应 `.bak` 文件名即可。
 
-> **v2.0.1（2026-09-07，热修复）**：修坐标链。v2.0.0 的 mt_xy 把 vtable 任务
+> **v2.0.2（2026-09-07，热修复）**：v2.0.1 只修了 `mt_xy` 的 scale 分母（kOutW/kOutH），但
+> `mt_read_orientation()` 还是官方那条老命令 `dumpsys input | grep SurfaceOrientation`——
+> 在 Android 13 / MIUI 这台设备的 dumpsys input 里**根本没有 `SurfaceOrientation` 字符串**，
+> 所以 `m_mt_orientation` 恒为 0，`mt_xy` 走默认分支 `(x*xs, y*ys)`，把任务坐标 (970,161)
+> 映射成 (14549,1932)，X=14549 又一次超出 fts_ts X max=8639，InputReader 静默 drop——和
+> v2.0.0 同型事故，只是更深一层（scale 对了，rotation 错了）。`mt_read_orientation()` 改成
+> 多级 fallback：1) `dumpsys window mCurrentRotation=ROTATION_<deg>` → SurfaceOrientation
+> （最稳，跨版本都有）；2) `dumpsys input "Viewport INTERNAL: displayId=0" 行内 orientation=N`；
+> 3) 旧 `SurfaceOrientation` 兼容；4) `dumpsys input` 里任意 `Orientation: [0-3]`。换装
+> v2.0.2 即可（v2.0.1 已保留为 `MaaAdbControlUnit.dll.2.0.1.bak` 可回滚）。现场验证：手动
+> 注入 case1 坐标 (6707,14549) → 进终端页 ✓。
+
+> **v2.0.1（2026-09-07，热修复，未完整）**：修坐标链。v2.0.0 的 mt_xy 把 vtable 任务
 > 坐标先 × wm override 再用 banner max_x 缩放，导致 panel X 值超出 fts_ts 原生
 > X 轴 max=8639，InputReader 直接 drop 所有注入事件——MAA 日志可见反复点
 > Terminal 按钮（exec_times 1→10）游戏纹丝不动。**改回 `Minitoucher::scale()`
