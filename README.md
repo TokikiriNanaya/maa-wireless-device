@@ -181,6 +181,18 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 
 回滚：改回对应 `.bak` 文件名即可。
 
+> **v2.0.3（2026-09-07）**：v2.0.2 orientation 修对（日志 `orient=1`）后跑主线仍卡
+> "开始突袭"页——按钮点了但战斗没开。真机同页同点 A/B 对照：minitouch uinput 注入
+> panel(744,17654)=dev(1765,987) 画面 delta **0.16%**（getevent 确认 X/Y 都写进内核但被吞）；
+> `input tap` 同一点 delta **76.7%**（直接进助战选人页）。而顶部区域（终端按钮 dev 1455,241）
+> uinput 注入一直有效——被吞的是**旋转后贴 display 底边的手势区**（这台设备三键导航但
+> NavigationBar0 窗口隐藏时仍活着、带 BLOCK_UNTRUSTED）。uinput 事件被系统当真实手指流
+> 处理，绕不开边缘/导航区域拦截；`input tap` 是 InputManager 软件注入直接派发，不受影响。
+> **click() 与零长 swipe 改走 `input tap`**（display dev_x/dev_y，官方 Adb 模式同款），
+> 真实 swipe 仍走 minitouch（插值+L 刹车，防翻页飞，最初痛点）；`mt_click_dev` 删除。
+> 换装 v2.0.3 即可（v2.0.2 已保留为 `MaaAdbControlUnit.dll.2.0.2.bak` 可回滚）。真机验证：
+> `input tap` 同点 76.7% 画面推进进助战页 ✓。
+
 > **v2.0.2（2026-09-07，热修复）**：v2.0.1 只修了 `mt_xy` 的 scale 分母（kOutW/kOutH），但
 > `mt_read_orientation()` 还是官方那条老命令 `dumpsys input | grep SurfaceOrientation`——
 > 在 Android 13 / MIUI 这台设备的 dumpsys input 里**根本没有 `SurfaceOrientation` 字符串**，
