@@ -912,17 +912,76 @@ public:
         return false;
     }
 
-    // SurfaceFlinger rotation (0-3) from `dumpsys input` — official
-    // MinitouchController reads the same value to rotate coordinates.
+    // SurfaceFlinger rotation (0-3) — what MinitouchController::screen_to_touch
+    // uses to rotate the task coordinate (1280x720) into the touch panel's
+    // native frame. Historically MAA's official path reads this with
+    //   `dumpsys input | grep SurfaceOrientation`
+    // but Android 13 / MIUI-class ROMs no longer emit that string — the
+    // SurfaceOrientation key only existed in older dumpsys output. Without a
+    // value m_mt_orientation stays at 0 and mt_xy() falls into the default
+    // branch `(x*xs, y*ys)`; for this device's fts_ts panel (X∈[0,8639],
+    // Y∈[0,19199], original banner before swap) that sends panel X≈14549 for
+    // the Terminal button (970,161), which is silently dropped by InputReader
+    // because it exceeds the uinput ABS_X max — exactly the "no reaction"
+    // symptom. We therefore fall back through several dumpsys shapes until
+    // one yields a valid 0..3 orientation; first successful parser wins.
     void mt_read_orientation()
     {
         std::string out;
-        if (!adb_shell("dumpsys input | grep SurfaceOrientation | grep -m 1 -o -E [0-9]", out, 4000)) return;
-        char first = 0;
-        for (char ch : out) {
-            if (ch >= '0' && ch <= '3') { first = ch; break; }
+
+        auto first_digit_0_3 = [](const std::string& s) -> int {
+            for (char ch : s) {
+                if (ch >= '0' && ch <= '3') return ch - '0';
+            }
+            return -1;
+        };
+
+        // Primary: dumpsys window mCurrentRotation=ROTATION_<deg> — present
+        // on every Android version we target; convert degrees to the 0..3
+        // SurfaceOrientation scale.
+        if (adb_shell("dumpsys window | grep mCurrentRotation=ROTATION_", out, 4000) && !out.empty()) {
+            auto pos = out.find("mCurrentRotation=ROTATION_");
+            if (pos != std::string::npos) {
+                pos += std::string("mCurrentRotation=ROTATION_").size();
+                int deg = 0;
+                for (int i = 0; i < 3 && pos + i < out.size(); ++i) {
+                    char c = out[pos + i];
+                    if (c < '0' || c > '9') break;
+                    deg = deg * 10 + (c - '0');
+                }
+                int orient = -1;
+                if (deg ==   0) orient = 0;
+                else if (deg ==  90) orient = 1;
+                else if (deg == 180) orient = 2;
+                else if (deg == 270) orient = 3;
+                if (orient >= 0) { m_mt_orientation = orient; return; }
+            }
         }
-        if (first) m_mt_orientation = first - '0';
+
+        // Fallback: dumpsys input "Viewport INTERNAL: displayId=0, ..., orientation=N"
+        // — this is the SDK 31+ form, also carries orientation per display.
+        out.clear();
+        if (adb_shell("dumpsys input | grep \"Viewport INTERNAL: displayId=0\"", out, 4000) && !out.empty()) {
+            auto p = out.find("orientation=");
+            if (p != std::string::npos) {
+                int v = first_digit_0_3(out.substr(p + std::string("orientation=").size()));
+                if (v >= 0) { m_mt_orientation = v; return; }
+            }
+        }
+
+        // Legacy: official MAA SurfaceOrientation key (older ROMs / emulators).
+        out.clear();
+        if (adb_shell("dumpsys input | grep SurfaceOrientation | grep -m 1 -o -E [0-9]", out, 4000) && !out.empty()) {
+            int v = first_digit_0_3(out);
+            if (v >= 0) { m_mt_orientation = v; return; }
+        }
+
+        // Last resort: any Orientation: <0..3> line in dumpsys input.
+        out.clear();
+        if (adb_shell("dumpsys input | grep -E \"Orientation: [0-3]\" | grep -m 1 -o -E \"[0-3]\"", out, 4000) && !out.empty()) {
+            int v = first_digit_0_3(out);
+            if (v >= 0) m_mt_orientation = v;
+        }
     }
 
     // Map a point in *task* space (1280x720 — MAA's canonical resolution that
@@ -1548,7 +1607,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.1";
+    return "MaaFastcap-2.0.2";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
