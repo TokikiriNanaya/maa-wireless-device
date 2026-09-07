@@ -3,9 +3,11 @@
 // Replacement for MaaAdbControlUnit.dll that pulls JPEG frames from DroidCast
 // (HTTP server on the phone, reached through `adb forward tcp:53516 tcp:53516`)
 // and injects taps / swipes through an interactive minitouch agent
-// (`adb shell <minitouch> -i` — the reference MAA touch pipeline; works
-// without root), falling back to the stock `adb shell input` path when the
-// agent cannot start.
+// (`adb shell su -c <minitouch> -i` — the reference MAA touch pipeline,
+// spawned as root so its /dev/uinput device is trusted by the game).
+// Touches are minitouch-only: no silent `adb shell input` fallback at
+// runtime. If the agent cannot start the operation fails and the caller
+// (MAA core) sees the error — exactly like upstream MinitouchController.
 //
 // vtable layout MUST match the MaaFramework ControlUnitAPI exactly — see
 // src/MaaCore/Controller/MaaFwControlUnitInterface.h in the MAA source.
@@ -30,7 +32,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -106,10 +107,10 @@ constexpr int kJpegHttpTimeoutMs = 8000;
 // the minitouch controller (src/MaaCore/Controller/MinitouchController.cpp).
 // Minitouch (and maatouch, its sibling protocol) execute the task duration
 // VERBATIM: interpolated move events over `duration ? duration : 200` ms —
-// no multiplier is ever applied. The classic AdbController `input swipe`
-// template's ×10 (adbSwipeDurationMultiplier) and its 0.8 X-distance shrink
-// are adb-input-only compensation, NOT the reference behaviour of the unit
-// pipeline this DLL lives in. Precise drags (battle deploy 300-450ms, facing
+// no multiplier is ever applied. (The classic AdbController `input swipe`
+// template's ×10 adbSwipeDurationMultiplier and its 0.8 X-distance shrink
+// are adb-input-only compensation and are NOT used here — this unit speaks
+// minitouch only.) Precise drags (battle deploy 300-450ms, facing
 // flicks 150ms, scrolling) must keep their raw authored pace: a slow
 // multi-second pull is exactly what made battle deploys drag and
 // intermittently fail to land.
@@ -120,7 +121,6 @@ constexpr int kJpegHttpTimeoutMs = 8000;
 // before lifting — killing residual list momentum. MaaFwAdbController drops
 // the extra_swipe flag before it reaches us, so the DLL re-derives the brake
 // from gesture shape for horizontal page flips only (see page_flip below).
-// Duration<=0 omits the argument -> `input swipe` built-in duration.
 constexpr int kExtraSwipeDistPx = 100;  // upstream minitouchExtraSwipeDist, in *display* px (1920x1080 space)
 constexpr int kExtraSwipeDurMs = 200;   // upstream minitouchExtraSwipeDuration
 constexpr int kExtraSwipeEndDwellMs = 150; // upstream minitouchSwipeExtraEndDelay (dwell at end before brake)
@@ -135,13 +135,13 @@ constexpr int kMinitouchSwipeDelayMs = 2;   // Minitoucher::DefaultSwipeDelay (a
 
 // ---------------------------------------------------------------------------
 // minitouch on-device agent (embedded as IDR_MINITOUCH_BIN, arm64-v8a — the
-// reference MAA touch pipeline; falls back to `adb shell input` without it).
-// Upstream launches the agent INTERACTIVELY (`<path> -i`, config.json
-// callMinitouch) and streams the protocol over that process's stdin/stdout —
-// NOT the TCP:1111 listener. Device testing confirmed why: the `-i` mode is
-// rock-solid and needs NO root (the shell user can open /dev/uinput), while
-// the TCP listener binds once and then wedges before bind on every relaunch.
-// We therefore spawn `adb shell <path> -i` and reproduce MAA's
+// reference MAA touch pipeline). Upstream launches the agent INTERACTIVELY
+// (`<path> -i`, config.json callMinitouch) and streams the protocol over that
+// process's stdin/stdout — NOT the TCP:1111 listener (which binds once and
+// then wedges before bind on every relaunch). We spawn
+// `adb shell su -c <path> -i` — root because the /dev/uinput device it
+// creates inherits its creator's trust level, and Arknights drops every
+// touch from an untrusted (shell-created) uinput device — and reproduce MAA's
 // MinitouchController event *sequence* (down -> fast interpolated move over
 // `duration` ms -> optional dwell 150ms + L-shape brake 100px/200ms -> up)
 // over that pipe, which is the only way to get bit-identical fling behaviour
@@ -150,11 +150,10 @@ constexpr int kMinitouchSwipeDelayMs = 2;   // Minitoucher::DefaultSwipeDelay (a
 constexpr auto kMinitouchRemotePath = "/data/local/tmp/maa-fastcap-minitouch";
 constexpr int kMinitouchHandshakeTimeoutMs = 5000;
 
-// Horizontal page-flip handling for shell-input backends, mirroring MAA's
-// minitouch extra_swipe recipe (the only upstream task that needs it is the
-// roguelike squad list, `Roguelike@SquadSlowlySwipeToTheRight`,
-// specialParams=[200,1,3,0] where index 1 == extra_swipe=true — see
-// ProcessTask.cpp special_params).
+// Horizontal page-flip handling, mirroring MAA's minitouch extra_swipe
+// recipe (the only upstream task that needs it is the roguelike squad list,
+// `Roguelike@SquadSlowlySwipeToTheRight`, specialParams=[200,1,3,0] where
+// index 1 == extra_swipe=true — see ProcessTask.cpp special_params).
 //
 // MAA's GUI TouchModeTip says it verbatim:
 //   "ADB Input 的滑动容易拖飞，为此滑动速度会设置得非常慢，且滑动距离
@@ -172,8 +171,8 @@ constexpr int kMinitouchHandshakeTimeoutMs = 5000;
 // MaaFwAdbController::swipe discards extra_swipe entirely, so we re-derive
 // the brake from gesture shape: horizontal page flips (|dx| dominant, >=2/5
 // screen width, start point in the upper 3/4 of the screen) get the L-shape
-// brake as a second `input swipe`; vertical scrolling / precise drags keep
-// their exact 1:1 travel and raw duration like minitouch.
+// brake appended inside the same minitouch gesture; vertical scrolling /
+// precise drags keep their exact 1:1 travel and raw duration like minitouch.
 
 // Screencap self-heal: rate-limit channel repairs so we don't hammer the
 // phone while it is genuinely unreachable.
@@ -395,12 +394,29 @@ public:
         if (!ensure_attached())  { diag("device not attached"); return false; }
         if (!parse_wm_size_override()) { diag("no valid 16:9 wm size override; run `adb shell wm size 1080x1920` first"); return false; }
         read_sdk();
-        probe_root();  // informational: minitouch -i works WITHOUT root (see mt_start_agent)
+        // Root is REQUIRED since v2.0.5: the minitouch agent must run as
+        // uid 0 so its /dev/uinput device is trusted (uinput inherits its
+        // creator's trust level; untrusted uinput touches are silently
+        // dropped by the game). No root -> no trusted touch backend -> the
+        // connection fails loudly instead of degrading to `input`.
+        probe_root();
+        if (!m_root) {
+            diag("connect failed: su/root unavailable — minitouch agent needs root for a trusted uinput device");
+            return false;
+        }
         if (!ensure_droidcast()) { diag("droidcast not ready");  return false; }
         if (!request_uuid(m_uuid)) return false;
         // Bring the minitouch agent up eagerly so the first tap/swipe is
-        // instant. Failure is NOT fatal here: touches fall back to `input`.
-        mt_ensure();
+        // instant. minitouch IS the touch backend (upstream
+        // MinitouchController semantics) — if it cannot come up the
+        // connection is reported as failed rather than silently degrading
+        // to `input` (which would mask real backend problems and reintroduce
+        // the fling semantics the whole agent exists to avoid).
+        if (!mt_ensure()) {
+            m_mt_broken = false;  // let the next connect attempt retry fresh
+            diag("connect failed: minitouch agent unavailable");
+            return false;
+        }
         m_connected = true;
         diag("connect OK, serial=" + m_serial + " out=1280x720 scale=" +
              std::to_string((double)m_override_w / kOutW) + " sdk=" + std::to_string(m_sdk) +
@@ -677,23 +693,16 @@ public:
         return decode_screenshot(body, image);
     }
 
-    // ---- touch via minitouch socket (primary) or adb shell input (fallback)
+    // ---- touch via minitouch socket (minitouch-only) ---------------------
     //
     // Coordinate spaces: MAA's ControlScaleProxy converts task coordinates
-    // into *our screencap Mat pixel space* (1280x720) before calling us, and
-    // the device's logical resolution is the wm-size override (1920x1080
-    // landscape after `wm size 1080x1920`). So every point handed to
-    // `adb shell input` must be scaled up by override/720p. The override
-    // ratio is 16:9 so a single uniform factor would do, but we scale each
-    // axis from its own pair to stay exact.
-    int dev_x(int x) const
-    {
-        return m_override_w ? (int)((long long)x * m_override_w / kOutW) : x;
-    }
-    int dev_y(int y) const
-    {
-        return m_override_h ? (int)((long long)y * m_override_h / kOutH) : y;
-    }
+    // into *our screencap Mat pixel space* (1280x720) before calling us.
+    // Every touch therefore arrives in the 1280x720 task frame and is
+    // converted straight to the touch panel's native coordinates inside
+    // mt_xy() using the banner max_x/max_y over kOutW/kOutH (the exact
+    // Minitoucher::scale() in upstream MinitouchController.h) — never via
+    // the wm-size override (multiplying by override would exceed the
+    // panel's native X axis and InputReader silently drops the event).
 
     // ---- minitouch backend ----------------------------------------------
     //
@@ -701,16 +710,11 @@ public:
     // minitouch protocol to an interactive agent: upstream's callMinitouch
     // runs `<minitouch> -i` on an adb shell and streams `d`/`m`/`u`/`c`/`w`
     // commands into its stdin while reading the `^` banner from stdout.
-    // Device testing proved `-i` mode solid WITHOUT root (this ROM's shell
-    // user can open /dev/uinput — exactly why upstream prefers stdin mode
-    // over the TCP:1111 listener, which wedges on relaunch). This backend
-    // spawns the same interactive child and reproduces the official event
-    // sequence bit-for-bit (down -> interpolated move over `duration` ms ->
-    // optional dwell 150ms + L-shape brake -> up), which `adb shell input
-    // swipe` structurally cannot (a single input swipe lifts at full
-    // velocity, so fast flips always fling). We therefore prefer minitouch
-    // whenever the agent starts successfully and fall back to `input`
-    // otherwise.
+    // This backend spawns the same interactive child under root (`su -c` —
+    // a uinput device inherits the trust of its creator, and untrusted
+    // uinput touches are silently dropped by the game) and reproduces the
+    // official event sequence bit-for-bit (down -> interpolated move over
+    // `duration` ms -> optional dwell 150ms + L-shape brake -> up).
     bool mt_send(const std::string& s)
     {
         if (!mt_alive()) {
@@ -736,21 +740,24 @@ public:
     }
 
     // Try to bring the minitouch agent up. Returns true when a live
-    // interactive process is ready. Callers treat failure as "use adb shell
-    // input instead". No root is required (device-proven).
+    // interactive process is ready. There is NO fallback: callers treat a
+    // failure as a failed operation (upstream MinitouchController does the
+    // same — its click/swipe just return false when the touch connection
+    // is down), so a broken backend is always visible instead of silently
+    // switching to `adb shell input`.
     bool mt_ensure()
     {
         if (mt_alive()) return true;
         if (m_mt_broken) return false;  // start already hard-failed this session
         if (!mt_start_agent()) {
             m_mt_broken = true;
-            diag("minitouch agent start failed -> adb shell input fallback");
+            diag("minitouch agent start failed");
             return false;
         }
         if (!mt_handshake()) {
             mt_close();
             m_mt_broken = true;
-            diag("minitouch handshake failed -> adb shell input fallback");
+            diag("minitouch handshake failed");
             return false;
         }
         diag("minitouch online: contacts=" + std::to_string(m_mt_contacts) +
@@ -843,7 +850,7 @@ public:
         std::ostringstream cmd;
         cmd << quote_arg(m_adb);
         if (!m_serial.empty()) cmd << " -s " << m_serial;
-        // Spawn minitouch under `su 0` so the agent process runs as root.
+        // Spawn minitouch under root so the agent process runs as uid 0.
         // uinput devices inherit the trust level of the creating process:
         // when the agent runs as the unprivileged shell user (uid=2000) the
         // resulting /dev/uinput device is marked untrusted, and the Arknights
@@ -855,7 +862,17 @@ public:
         // InputManager, not through an uinput device). Starting as root
         // promotes the uinput device to trusted, restoring event-for-event
         // parity with upstream MAA's MinitouchController.
-        cmd << " shell su 0 " << kMinitouchRemotePath << " -i";
+        //
+        // NOTE: the command MUST be `su -c "<path> -i"` (not `su 0 <path> -i`).
+        // On Magisk the bare `su 0 cmd` form spawns the target without wiring
+        // its stdio, so minitouch never prints its banner and the handshake
+        // times out (v2.0.4 field log: "minitouch handshake timeout; agent
+        // said:" -> silent `adb shell input` fallback, which reintroduces the
+        // input-swipe fling semantics the whole minitouch backend exists to
+        // avoid — deploys visibly dragged but dropped short). `su -c` execs
+        // the command through a shell that carries stdio across, verified
+        // live on 2026-09-07 (banner "v 1" printed through the same pipe).
+        cmd << " shell su -c " << quote_arg(std::string(kMinitouchRemotePath) + " -i");
         std::string c = cmd.str();
         std::vector<char> cmdline(c.begin(), c.end());
         cmdline.push_back('\0');
@@ -1134,22 +1151,19 @@ public:
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
         // Click goes through the minitouch uinput agent (mt_click_dev ->
-        // mt_down + mt_up with DefaultClickDelay=50ms). v2.0.4 starts the
-        // agent under `su 0` so its uinput device is trusted, which the
-        // Arknights Unity front-end accepts (see mt_start_agent comment for
-        // the live-device A/B that pinned the trust level as the actual root
-        // cause of the v2.0.2/2.0.3 "tap swallowed" symptom). Coordinate
-        // space is the MAA task space (1280x720) — mt_xy() converts it to
-        // the banner's panel coordinates using Minitoucher::scale().
-        if (mt_ensure()) {
-            return mt_click_dev(x, y);
-        }
-        // Last-resort fallback: stock `input tap` over display coordinates.
-        // This branch should never trigger on a healthy connection (mt_ensure
-        // reconnects automatically), but a non-minitouch fallback keeps the
-        // device in a usable state if the agent binary failed to launch.
-        std::string out;
-        return adb_shell("input tap " + std::to_string(dev_x(x)) + " " + std::to_string(dev_y(y)), out);
+        // mt_down + mt_up with DefaultClickDelay=50ms) — exactly upstream
+        // MinitouchController::click (down then up, no input-tap hybrid).
+        // The agent runs under `su -c` (root) so its uinput device is
+        // trusted; see mt_start_agent for the live-device A/B that pinned
+        // trust level as the root cause of the v2.0.2/2.0.3 "tap swallowed"
+        // symptom. Coordinate space is the MAA task space (1280x720) —
+        // mt_xy() converts it to the banner's panel coordinates using
+        // Minitoucher::scale().
+        //
+        // minitouch-only: when the agent cannot be (re)started this returns
+        // false and MAA core retries/reports — never a silent input tap.
+        if (!mt_ensure()) return false;
+        return mt_click_dev(x, y);
     }
 
     bool swipe(int x1, int y1, int x2, int y2, int duration) override
@@ -1174,100 +1188,44 @@ public:
 
         if (x1 == x2 && y1 == y2) {
             // Zero-length swipe == tap at the target point. Routed through
-            // the minitouch uinput agent (trusted under v2.0.4) so the
-            // entire touch surface — taps and real swipes — shares one
-            // event stream identical to upstream MinitouchController.
-            if (mt_ensure()) return mt_click_dev(x2, y2);
-            std::string out;
-            return adb_shell("input tap " + std::to_string(dev_x(x2)) + " " + std::to_string(dev_y(y2)), out);
+            // the minitouch uinput agent so the entire touch surface — taps
+            // and real swipes — shares one event stream identical to
+            // upstream MinitouchController. No input fallback.
+            if (!mt_ensure()) return false;
+            return mt_click_dev(x2, y2);
         }
 
-        // Primary backend: minitouch reproduces the official event sequence
-        // (down -> interpolated moves at 2ms steps -> optional dwell 150ms +
-        // 100px L-shape brake -> up), which `input swipe` structurally cannot
-        // (a single input swipe lifts at full velocity, so fast flips always
-        // fling). Only reached when the agent is unavailable do we fall back
-        // to the stock input path below.
-        if (mt_ensure()) {
-            return mt_swipe_dev(x1, y1, x2, y2, duration, page_flip);
-        }
-
-        // Fallback: stock `adb shell input` path. Uses display coords
-        // (dev_x/dev_y) because that's what `input swipe` consumes.
-        const int X1 = dev_x(x1), Y1 = dev_y(y1);
-        const int X2 = dev_x(x2), Y2 = dev_y(y2);
-
-        // (0) Duration: raw task millisecond, matching minitouch/maatouch —
-        // move events over exactly `duration` ms, no multiplier. This keeps
-        // precise drags (operator deployment 300-450ms, facing flicks 150ms)
-        // at their authored pace. duration<=0 omits the argument ->
-        // `input swipe` built-in duration. The system interpolates the whole
-        // gesture, so motion is fluid — no per-step shell spawns, no stutter.
-        std::string dur_arg;
-        if (duration > 0) {
-            dur_arg = " " + std::to_string(duration);
-        }
-
-        std::string cmd = "input swipe " + std::to_string(X1) + ' ' + std::to_string(Y1) +
-                          ' ' + std::to_string(X2) + ' ' + std::to_string(Y2) + dur_arg;
-        if (page_flip) {
-            // (2) minitouch-style L-shape brake: a second short drag from the
-            // main endpoint straight up the -y axis so the list's residual
-            // momentum dies before the next page can keep gliding past the
-            // aimed item (MinitouchController issues it as its own gesture).
-            const int BY = std::max(0, Y2 - kExtraSwipeDistPx);
-            if (BY < Y2) {
-                cmd += " && input swipe " + std::to_string(X2) + ' ' + std::to_string(Y2) +
-                       ' ' + std::to_string(X2) + ' ' + std::to_string(BY) + " " +
-                       std::to_string(kExtraSwipeDurMs);
-            }
-        }
-        std::string out;
-        return adb_shell(cmd, out);
+        // Primary (and only) backend: minitouch reproduces the official
+        // event sequence (down -> interpolated moves at 2ms steps -> optional
+        // dwell 150ms + 100px L-shape brake -> up), which `input swipe`
+        // structurally cannot (a single input swipe lifts at full velocity,
+        // so fast flips always fling). No input-swipe fallback: if the agent
+        // is unavailable this operation fails and MAA core sees it.
+        if (!mt_ensure()) return false;
+        return mt_swipe_dev(x1, y1, x2, y2, duration, page_flip);
     }
 
     // Multi-touch gestures (MAA's precise-input path). Minitouch keeps the
-    // contact on the same socket across down/move/up; `input motionevent`
-    // (fallback) needs explicit coordinates for UP, so we track the latest
-    // point per contact either way.
+    // contact on the same socket across down/move/up — no `input motionevent`
+    // anywhere (minitouch-only, like upstream).
     bool touch_down(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        m_contact_pos[contact] = { x, y };
-        if (mt_ensure()) {
-            // wait_ms=0: MAA core paces the precise gesture itself.
-            return mt_down(x, y, 0, contact);
-        }
-        const int X = dev_x(x), Y = dev_y(y);
-        std::string out;
-        return adb_shell("input motionevent DOWN " + std::to_string(X) + " " + std::to_string(Y), out);
+        // wait_ms=0: MAA core paces the precise gesture itself.
+        if (!mt_ensure()) return false;
+        return mt_down(x, y, 0, contact);
     }
     bool touch_move(int contact, int x, int y, int /*pressure*/) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        m_contact_pos[contact] = { x, y };
-        if (mt_ensure()) {
-            return mt_move(x, y, 0, contact);
-        }
-        const int X = dev_x(x), Y = dev_y(y);
-        std::string out;
-        return adb_shell("input motionevent MOVE " + std::to_string(X) + " " + std::to_string(Y), out);
+        if (!mt_ensure()) return false;
+        return mt_move(x, y, 0, contact);
     }
     bool touch_up(int contact) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        auto it = m_contact_pos.find(contact);
-        if (mt_ensure()) {
-            if (it != m_contact_pos.end()) m_contact_pos.erase(it);
-            return mt_up(0, contact);
-        }
-        if (it == m_contact_pos.end()) return true; // nothing down -> nothing to do
-        std::string out;
-        bool ok = adb_shell("input motionevent UP " + std::to_string(it->second.first) + " " +
-                                std::to_string(it->second.second),
-                            out);
-        m_contact_pos.erase(it);
-        return ok;
+        if (!mt_ensure()) return false;
+        return mt_up(0, contact);
     }
 
     // ---- keyboard / text ------------------------------------------------
@@ -1333,9 +1291,9 @@ private:
     }
 
     // Does `su` grant a root shell? Magisk answers `su -c id` with uid=0.
-    // Informational only since v2.0.0: the minitouch `-i` backend injects as
-    // the plain shell user (see mt_start_agent), so root is no longer a gate
-    // — this row just records the device environment in the log.
+    // Since v2.0.5 this is a HARD gate: the minitouch agent is spawned via
+    // `su -c <path> -i` (trusted uinput), so without root the touch backend
+    // cannot exist — connect() fails rather than running untrusted.
     bool probe_root()
     {
         std::string out;
@@ -1343,7 +1301,7 @@ private:
         m_root = ok && out.find("uid=0") != std::string::npos;
         diag(std::string("root probe: ") +
              (m_root ? "root available (su -c id -> uid=0)"
-                     : "no root / su unavailable (minitouch -i still works)"));
+                     : "NO ROOT — minitouch agent cannot run as uid 0; touch backend unavailable"));
         return m_root;
     }
 
@@ -1597,16 +1555,16 @@ private:
     std::mutex m_touch_mu;
     std::mutex m_chan_mu;
     long long m_last_repair_ms = 0;
-    // contact -> last (x, y) for synthesizing `input motionevent UP x y`.
-    std::map<int, std::pair<int, int>> m_contact_pos;
     // ---- minitouch agent state (see mt_* above) -------------------------
-    // Since v2.0.0 the agent runs as `adb shell <path> -i`, an interactive
-    // child whose stdin/stdout pipes we own — no socket, no forward, no root.
-    // m_mt_broken latches a hard agent start failure so per-touch
-    // mt_ensure() calls don't re-push / re-spawn the binary on every
-    // gesture; a pipe write failure / process death clears the latch,
-    // permitting one self-heal restart cycle.
-    HANDLE m_mt_proc = nullptr;    // adb shell <path> -i process
+    // Since v2.0.5 the agent runs as `adb shell su -c <path> -i` — root so
+    // the /dev/uinput device it creates is trusted (uinput inherits its
+    // creator's trust level; an untrusted device gets its touches silently
+    // dropped by the game). Interactive child whose stdin/stdout pipes we
+    // own — no socket, no forward. m_mt_broken latches a hard agent start
+    // failure so per-touch mt_ensure() calls don't re-push / re-spawn the
+    // binary on every gesture; a pipe write failure / process death clears
+    // the latch, permitting one self-heal restart cycle.
+    HANDLE m_mt_proc = nullptr;    // adb shell su -c <path> -i process
     HANDLE m_mt_stdin = nullptr;   // we write protocol commands here
     HANDLE m_mt_stdout = nullptr;  // we read the `^` banner / `$` prompts here
     bool m_root = false;
@@ -1628,7 +1586,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.4";
+    return "MaaFastcap-2.0.5";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
