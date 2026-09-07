@@ -1161,17 +1161,28 @@ public:
         auto lerp = [](double a, double b, double t) { return a + (b - a) * t; };
         auto move_to = [&](int px, int py) { return mt_move(px, py, kMinitouchSwipeDelayMs); };
 
+        // bounds_check replica (upstream interpolate_swipe): a point whose
+        // minitouch raw coordinates fall outside the panel range is skipped
+        // (continue) rather than sent; the exact endpoint is only moved to
+        // when it is in range. Upstream checks the raw max_x/max_y — here the
+        // check is applied to the converted raw pair for the same meaning.
+        auto raw_ok = [&](int px, int py) {
+            auto [rx, ry] = mt_xy(px, py);
+            return rx >= 0 && rx <= m_mt_max_x && ry >= 0 && ry <= m_mt_max_y;
+        };
+
         if (!mt_down(x1, y1, kMinitouchClickDelayMs)) return false;
         bool ok = true;
         // Same iteration as interpolate_swipe: t = interval..duration-interval,
-        // then a final move to the exact endpoint.
+        // then a final move to the exact endpoint (only when in range).
         for (int t = kMinitouchSwipeDelayMs; t < dur && ok; t += kMinitouchSwipeDelayMs) {
             double p = cubic((double)t / dur);
             int cx = (int)lerp((double)x1, (double)x2, p);
             int cy = (int)lerp((double)y1, (double)y2, p);
+            if (!raw_ok(cx, cy)) continue;  // out-of-range point: skip (upstream bounds_check)
             ok = move_to(cx, cy);
         }
-        if (ok) ok = move_to(x2, y2);  // ensure exact endpoint
+        if (ok && raw_ok(x2, y2)) ok = move_to(x2, y2);  // ensure exact endpoint
 
         if (ok && page_flip && y2 > 0) {
             ok = mt_wait(kExtraSwipeEndDwellMs);  // dwell: kill residual velocity
@@ -1193,6 +1204,12 @@ public:
     bool click(int x, int y) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
+        // Out-of-range click: upstream MinitouchController::click only logs
+        // (Log.error "click point out of range") and still sends the tap —
+        // same here, the minitouch agent just clamps nothing.
+        if (x < 0 || x >= kOutW || y < 0 || y >= kOutH) {
+            diag("click point out of range: " + std::to_string(x) + "," + std::to_string(y));
+        }
         // Click goes through the minitouch uinput agent (mt_click_dev ->
         // mt_down + mt_up with DefaultClickDelay=50ms) — exactly upstream
         // MinitouchController::click (down then up, no input-tap hybrid).
@@ -1212,6 +1229,15 @@ public:
     bool swipe(int x1, int y1, int x2, int y2, int duration) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
+
+        // Start point must be on screen; the end point may leave it — exactly
+        // upstream MinitouchController::swipe: out-of-range p1 is clamped to
+        // the screen (Log.warn there), p2 is passed through untouched.
+        if (x1 < 0 || x1 >= kOutW || y1 < 0 || y1 >= kOutH) {
+            diag("swipe point1 out of range: " + std::to_string(x1) + "," + std::to_string(y1));
+            x1 = std::clamp(x1, 0, kOutW - 1);
+            y1 = std::clamp(y1, 0, kOutH - 1);
+        }
 
         // Brake gate (re-derives MAA's lost extra_swipe flag): horizontal
         // page flip — dx dominant (>2x dy), at least ~2/5 of the device
