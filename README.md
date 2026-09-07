@@ -181,7 +181,23 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 
 回滚：改回对应 `.bak` 文件名即可。
 
-> **v2.0.3（2026-09-07）**：v2.0.2 orientation 修对（日志 `orient=1`）后跑主线仍卡
+> **v2.0.4（2026-09-07）**：v2.0.3 把 click 切到 `input tap` 的根因诊断错了。真正的根因更
+> 深一层、影响整个 uinput 通道：**minitouch 二进制用 `adb shell <path> -i` 启动，进程身份
+> 是 shell 用户（uid=2000），uinput 设备的 trust 等级 = 创建进程 UID，所以
+> `/dev/uinput` 被标记为 untrusted；方舟 Unity 前端静默丢弃所有 untrusted uinput 触摸**
+> （顶部 Terminal click 没踩到只是因为游戏 z-order 高于 NavigationBar 拦截区；中部/
+> 底部按钮、横向 swipe 全都中招）。`input tap` 之所以一直能用，是因为它走系统 server
+> 的 InputManager 派发，不经过任何 uinput 设备，跟 trust 无关。**修复一行**：
+> `mt_start_agent()` 启动命令从 `adb shell <path> -i` 改为 `adb shell su 0 <path> -i`，
+> 让 minitouch 以 root 身份跑、uinput 设备变 trusted，**所有触摸（click + swipe）继续
+> 走 minitouch 管道、与官方 MinitouchController 逐事件一致，不需要分通道、不需要逐
+> 区域改**。v2.0.3 那个 click 走 input tap 的改动撤销回 mt_click_dev；`input tap` 留作
+> mt_ensure 失败时的最后兜底。真机同页同任务同设备 A/B：minitouch-as-shell swipe 0% 画面
+> 变化、minitouch-as-root swipe 列表从第一页翻到第二页完整换页。换装 v2.0.4 即可
+> （v2.0.3 已保留为 `MaaAdbControlUnit.dll.2.0.3.bak` 可回滚）。**首次运行会弹一次
+> Magisk "Shell 已被授予超级用户权限" toast**，勾选"始终允许"后不再弹。
+
+> **v2.0.3（2026-09-07，根因诊断错误，已被 v2.0.4 替换）**：v2.0.2 orientation 修对（日志 `orient=1`）后跑主线仍卡
 > "开始突袭"页——按钮点了但战斗没开。真机同页同点 A/B 对照：minitouch uinput 注入
 > panel(744,17654)=dev(1765,987) 画面 delta **0.16%**（getevent 确认 X/Y 都写进内核但被吞）；
 > `input tap` 同一点 delta **76.7%**（直接进助战选人页）。而顶部区域（终端按钮 dev 1455,241）
