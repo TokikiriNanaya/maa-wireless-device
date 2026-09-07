@@ -174,12 +174,34 @@ Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dl
 DLL 会自备份的现场示例（已部署机器上）：
 
 ```
-MaaAdbControlUnit.dll            ← v2.0.0（等 MAA 退出后换装；触控 minitouch 后端，免 root）
+MaaAdbControlUnit.dll            ← v2.0.6（等 MAA 退出后换装；minitouch 后端，root 启动）
 MaaAdbControlUnit.dll.official.bak   ← 官方原版
 MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
 
 回滚：改回对应 `.bak` 文件名即可。
+
+> **v2.0.6（2026-09-07）**：修复"点击坐标外扩"——不是截图问题，是坐标换算把黑边算进去了。
+> 开发者选项"显示点按操作反馈"实测：横屏点击向屏幕两侧外扩、正中准、竖向不偏。
+>
+> **根因**：`wm size 1080x1920`（MAA 16:9 要求）把逻辑内容缩成 1920×1080，居中放在
+> 物理 2400×1080 面板上（两侧各 240px 黑边）。minitouch raw 空间覆盖**整个物理面板**
+> （banner max=19199×8639 ≈ 2400×1080 @8 刻度/px，`getevent -p` 确认 fts_ts 全幅），而
+> 截图/任务坐标系是干净的 1920×1080 内容（实测 DroidCast 帧 1280×720 无黑边）。旧 `mt_xy`
+> 把 1920 宽的内容按 raw 满幅 19199 分摊，等于铺满 2400 宽的物理屏 → 每个点击被推向两侧，
+> 误差 = 0.25·content_x − 240px（中心 0、内容左/右边缘 ±240px）。官方 MAA 不做这个补偿，
+> 是因为它从不在 wm override 下运行（截图物理范围 = 触控面板范围，天然无 letterbox）。
+>
+> **修复（~15 行，DLL 内部）**：`parse_wm_size_override()` 顺带解析同一份 `wm size` 输出里
+> 的 `Physical size` 行（零额外 adb 调用）并缓存 `m_phys_w/h`；`mt_xy()` 按
+> content/physical 比例收缩屏幕水平刻度、再加半边黑边宽度作 offset，把任务坐标映射进
+> **居中内容窗口**（例：xs 15.0→12.0、xoff≈1920 raw）。四个 SurfaceOrientation case 套用
+> 同一几何；解析不到 Physical size 时 xoff=0、xs 全幅，与官方 `Minitoucher::scale()` 逐位
+> 一致，无回归。竖向本来就不需要补偿（内容高 = 面板高，无上下黑边）。
+>
+> 换装 v2.0.6 即可（v2.0.5 已保留为 `MaaAdbControlUnit.dll.2.0.5.bak` 可回滚）。
+> 日志判据：connect OK 行出现 `physical: 2400x1080`（说明补偿已生效）；补偿参数
+> content_window≈15359 raw、xoff≈1920 raw。验证：反馈圈应精确落在按钮上，部署拖放精确落位。
 
 > **v2.0.5（2026-09-07）**：两件事，同一根线：v2.0.4 的 root 方向对了但语法错了，
 > 且它的静默 input 兜底把失败藏了起来。
