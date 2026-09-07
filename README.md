@@ -174,12 +174,28 @@ Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dl
 DLL 会自备份的现场示例（已部署机器上）：
 
 ```
-MaaAdbControlUnit.dll            ← v2.0.6（等 MAA 退出后换装；minitouch 后端，root 启动）
+MaaAdbControlUnit.dll            ← v2.0.7（等 MAA 退出后换装；minitouch 后端，root 启动）
 MaaAdbControlUnit.dll.official.bak   ← 官方原版
 MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
 
 回滚：改回对应 `.bak` 文件名即可。
+
+> **v2.0.7（2026-09-07）**：全面源码一致性审计后的两处对齐（用户铁律：与官方源码严格
+> 一致，源码里速度这么设计就一定有它的道理）——部署拖动的**速度曲线**此前没跟源码走。
+>
+> **1. 部署拖动曲线 = 官方 `BattleSwipeOper` slope(2,0)**：官方 `deploy_oper` 拖干员/障碍物
+> 出干员栏时传 `specialParams[2]=2 / [3]=0`（`cubic_spline` 减速到 0 再松手），其余滑动走
+> 默认 slope(1,1) 线性。DLL 之前整条 swipe 硬编码线性匀速 → 每次部署松手都带残余速度，
+> 游戏偶发判为 fling/不落地（真机 Copilot 每局 1–2 次"拖了但放不出"，MAA 无部署后校验
+> 所以无感知）。ControlUnit ABI 只有 5 参（slope 传不进来，官方原版 DLL 同样），故按官方
+> 选参逻辑的几何复刻：起点在干员栏（y≥580 = 官方 `BattleAvatarReMatch` roi 顶）且终点在
+> 场上（y<580）→ slope(2,0)；与翻页刹车 gate（y≤540）构造互斥。
+>
+> **2. 越界语义对齐 `MinitouchController`**：起点越界 clamp 回屏内（终点允许出屏）；
+> 插值循环逐点 raw bounds_check（越界点跳过、终点越界不 move）；click 越界仅记日志照发。
+>
+> 换装 v2.0.7 即可（v2.0.6 已保留为 `MaaAdbControlUnit.dll.2.0.6.bak` 可回滚）。
 
 > **v2.0.6（2026-09-07）**：修复"点击坐标外扩"——不是截图问题，是坐标换算把黑边算进去了。
 > 开发者选项"显示点按操作反馈"实测：横屏点击向屏幕两侧外扩、正中准、竖向不偏。
