@@ -133,6 +133,15 @@ constexpr int kExtraSwipeEndDwellMs = 150; // upstream minitouchSwipeExtraEndDel
 constexpr int kMinitouchClickDelayMs = 50;  // Minitoucher::DefaultClickDelay
 constexpr int kMinitouchSwipeDelayMs = 2;   // Minitoucher::DefaultSwipeDelay (also the move interval)
 
+// Official operator/barrier bar top edge in task space (1280x720). MAA
+// deploys by dragging a unit out of the bottom bar; the official roi for that
+// bar is BattleAvatarReMatch [0, 580, 1280, 140] (y 580..720). Upstream then
+// drives the drag with BattleSwipeOper specialParams[2]=2 / [3]=0, i.e.
+// slope_in=2 / slope_out=0 — decelerate to a full stop before release. The
+// 5-param ControlUnit ABI cannot carry slope, so this DLL re-derives it from
+// the gesture geometry (start inside the bar, end on the field < 580).
+constexpr int kOperBarTopY = 580;
+
 // ---------------------------------------------------------------------------
 // minitouch on-device agent (embedded as IDR_MINITOUCH_BIN, arm64-v8a — the
 // reference MAA touch pipeline). Upstream launches the agent INTERACTIVELY
@@ -1122,18 +1131,28 @@ public:
     //     -> interpolated moves over `duration ? duration : 200` ms — cubic
     //        spline at 2ms steps, each move carrying its own w2 (this is what
     //        makes the gesture take real wall-clock time on the device)
+    //     -> curve is cubic_spline(slope_in, slope_out): upstream deploy
+    //        drags pass slope_in=2/slope_out=0 (BattleSwipeOper) so the
+    //        finger decelerates to a stop on the tile before release; all
+    //        other swipes use the default (1,1) linear pace. The ControlUnit
+    //        ABI drops these, so oper_drag (re-derived from the bar geometry
+    //        in swipe()) selects the same pair.
     //     -> when page_flip (L-shape anti-fling): wait 150ms at the end, then
     //        drag kExtraSwipeDistPx (100 task px) straight up the -y axis
     //        over kExtraSwipeDurMs (200ms), then up
     //     -> otherwise up immediately after the final move
     // The socket stays open across the whole gesture so the finger never
     // lifts mid-way — this is exactly what `input swipe` cannot express.
-    bool mt_swipe_dev(int x1, int y1, int x2, int y2, int duration, bool page_flip)
+    bool mt_swipe_dev(int x1, int y1, int x2, int y2, int duration, bool page_flip, bool oper_drag)
     {
         const int dur = duration > 0 ? duration : 200;  // minitouchSwipeDefaultDuration
 
-        auto cubic = [](double t) {
-            constexpr double s0 = 1.0, s1 = 1.0;  // official defaults slope_in/out
+        auto cubic = [oper_drag](double t) {
+            // upstream defaults when no slope is passed (ControllerAPI
+            // default args) and BattleSwipeOper (specialParams[2]/[3]) for
+            // operator-bar deploy drags.
+            const double s0 = oper_drag ? 2.0 : 1.0;
+            const double s1 = oper_drag ? 0.0 : 1.0;
             const double b = -(2 * s0 + s1 - 3);
             const double c = -(-s0 - s1 + 2);
             return s0 * t + b * t * t + c * t * t * t;
@@ -1210,6 +1229,14 @@ public:
                                std::llabs(dx) >= kOutW * 2 / 5 &&
                                y1 <= kOutH * 3 / 4;
 
+        // Deploy drag (operator / barrier / drone out of the bottom bar):
+        // start inside the operator bar (y >= kOperBarTopY), end on the
+        // field. Upstream BattleHelper::deploy_oper drives exactly this
+        // gesture with BattleSwipeOper slope_in=2 / slope_out=0 (decelerate
+        // to a stop before release); every other swipe keeps the default
+        // slope (1,1) linear pace.
+        const bool oper_drag = y1 >= kOperBarTopY && y2 < kOperBarTopY;
+
         if (x1 == x2 && y1 == y2) {
             // Zero-length swipe == tap at the target point. Routed through
             // the minitouch uinput agent so the entire touch surface — taps
@@ -1226,7 +1253,7 @@ public:
         // so fast flips always fling). No input-swipe fallback: if the agent
         // is unavailable this operation fails and MAA core sees it.
         if (!mt_ensure()) return false;
-        return mt_swipe_dev(x1, y1, x2, y2, duration, page_flip);
+        return mt_swipe_dev(x1, y1, x2, y2, duration, page_flip, oper_drag);
     }
 
     // Multi-touch gestures (MAA's precise-input path). Minitouch keeps the
@@ -1638,7 +1665,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.6";
+    return "MaaFastcap-2.0.7";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
