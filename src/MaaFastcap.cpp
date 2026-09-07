@@ -1015,28 +1015,52 @@ public:
 
     // Map a point in *task* space (1280x720 — MAA's canonical resolution that
     // the vtable already speaks) into minitouch native touch coordinates.
-    // This is a line-for-line replica of Minitoucher::scale() in
+    // Base is a line-for-line replica of Minitoucher::scale() in
     // MinitouchController.h: banner max_x / kOutW and max_y / kOutH are the
     // per-axis scalings, then SurfaceOrientation (0-3) rotates into the
     // panel's native frame. Truncation (static_cast<int>) is intentional —
     // official uses it, and it keeps our wire coordinates bit-identical.
-    // IMPORTANT: do NOT pre-multiply by wm override here — that would double
-    // the panel X coordinate (panel max_x is set to fit a 1280-scale frame,
-    // not the device's 1920). The Android InputDispatcher handles the display
-    // orientation/rotation transform from these panel coordinates into the
-    // final touch position automatically.
+    //
+    // Letterbox compensation (v2.0.6): the wm size override (e.g. 1080x1920
+    // on a 1080x2400 panel) centers 16:9 content inside the PHYSICAL panel —
+    // left/right black bars of (2400-1920)/2 px each in landscape. minitouch
+    // raw space spans the FULL physical panel (max_x = long side ≈ 2400x8),
+    // NOT the logical content, so scaling task coords across the full range
+    // would stretch the 1920-wide content over the 2400-wide panel — every
+    // tap pushed outward by up to 25% at the screen edges, exact only at the
+    // center. Fix: shrink the horizontal scale by content/physical and add
+    // half the leftover bar width as an offset, mapping task space into the
+    // CENTERED content window. Vertical needs no correction: content height
+    // equals panel height (no top/bottom bars). Official MAA never does this
+    // because it screenshots the physical extent — no override, no letterbox.
     std::pair<int, int> mt_xy(int x, int y) const
     {
-        const double xs = (double)m_mt_max_x / kOutW;
+        // If the physical panel is wider than the 16:9 override, screen-x is
+        // stretched across the letterboxed full range; remap onto the centered
+        // content window (see comment above). m_phys_w == 0 -> xoff=0, xs=full
+        // range: bit-identical to the official / pre-v2.0.6 mapping.
+        double xoff = 0.0;
+        double xs = (double)m_mt_max_x / kOutW;
+        if (m_phys_w > m_override_w && m_override_w > 0 && m_phys_w > 0) {
+            const double content_window = m_mt_max_x * (double)m_override_w / m_phys_w;
+            xs = content_window / kOutW;
+            xoff = (m_mt_max_x - content_window) / 2.0;
+        }
         const double ys = (double)m_mt_max_y / kOutH;
         auto mk = [](double a, double b) {
             return std::make_pair((int)a, (int)b);  // truncate, like official scale()
         };
         switch (m_mt_orientation) {
-        case 1: return mk(m_mt_max_y - y * ys, x * xs);
-        case 2: return mk(m_mt_max_x - x * xs, m_mt_max_y - y * ys);
-        case 3: return mk(y * ys, m_mt_max_x - x * xs);
-        default: return mk(x * xs, y * ys);
+        // Orientation 1/3 (portrait-natural phones, this device) and 0/2
+        // (landscape-natural devices) both carry screen-x on the panel long
+        // axis when the game is landscape — the axis the letterbox lives on.
+        // Every case applies the same offset+rescale to its x term; with no
+        // Physical size (m_phys_w==0) xoff=0 and xs is full-range, so these
+        // reduce to the official Minitoucher::scale() formulas unchanged.
+        case 1: return mk(m_mt_max_y - y * ys, (int)(xoff + x * xs));
+        case 2: return mk((int)(m_mt_max_x - (xoff + x * xs)), m_mt_max_y - y * ys);
+        case 3: return mk(y * ys, (int)(m_mt_max_x - (xoff + x * xs)));
+        default: return mk((int)(xoff + x * xs), y * ys);
         }
     }
 
@@ -1525,9 +1549,28 @@ private:
             diag("override aspect ratio not 16:9; got " + std::to_string(w) + "x" + std::to_string(h));
             return false;
         }
+        // The same `wm size` output also carries the physical panel size
+        // ("Physical size: WxH", natural orientation). Landscape long/short
+        // sides are max/min of the two numbers, exactly like the override.
+        // Missing line is not fatal — mt_xy() then keeps the old full-range
+        // mapping (identical to official MAA, which never runs an override).
+        int pw = 0, ph = 0;
+        const std::string pmarker = "Physical size: ";
+        size_t ppos = out.find(pmarker);
+        if (ppos != std::string::npos &&
+            std::sscanf(out.c_str() + ppos + pmarker.size(), "%dx%d", &pw, &ph) == 2 &&
+            pw > 0 && ph > 0) {
+            m_phys_w = std::max(pw, ph);
+            m_phys_h = std::min(pw, ph);
+        }
+        else {
+            m_phys_w = m_phys_h = 0;
+            diag("no Physical size in `wm size`; tap letterbox compensation disabled");
+        }
         m_override_w = wide;
         m_override_h = tall;
-        diag("wm size override: " + std::to_string(w) + "x" + std::to_string(h));
+        diag("wm size override: " + std::to_string(w) + "x" + std::to_string(h) +
+             " physical: " + std::to_string(m_phys_w) + "x" + std::to_string(m_phys_h));
         return true;
     }
 
@@ -1551,6 +1594,15 @@ private:
     // time and non-uniform-resize every frame back into that logical geometry.
     int m_override_w = 0;
     int m_override_h = 0;
+    // Physical panel size in landscape (wide, tall), parsed from the same
+    // `wm size` output as the override (e.g. 2400x1080 panel with a 1920x1080
+    // override). The minitouch raw space spans the FULL physical panel, so a
+    // smaller 16:9 override is letterboxed (black bars) inside it — mt_xy()
+    // needs this ratio to map task coords into the centered content window.
+    // 0/0 when `wm size` reported no Physical size line (rare) -> mt_xy keeps
+    // the full-range mapping as a safe fallback.
+    int m_phys_w = 0;
+    int m_phys_h = 0;
     int m_sdk = 0;   // ro.build.version.sdk; read at connect (swipe path)
     std::mutex m_touch_mu;
     std::mutex m_chan_mu;
@@ -1586,7 +1638,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.5";
+    return "MaaFastcap-2.0.6";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(

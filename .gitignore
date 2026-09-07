@@ -1,5 +1,6 @@
 # Build artefacts
 build/
+build_*/
 out/
 *.obj
 *.pdb
@@ -29,3 +30,5 @@ Thumbs.db
 /dist/
 /dist_new/
 /dist_new.zip
+# OpenCV headers fetched by scripts/install_opencv.ps1 (never committed)
+/externals/opencv/
