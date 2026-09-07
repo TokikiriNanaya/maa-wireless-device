@@ -1164,11 +1164,24 @@ public:
         // bounds_check replica (upstream interpolate_swipe): a point whose
         // minitouch raw coordinates fall outside the panel range is skipped
         // (continue) rather than sent; the exact endpoint is only moved to
-        // when it is in range. Upstream checks the raw max_x/max_y — here the
-        // check is applied to the converted raw pair for the same meaning.
+        // when it is in range. mt_xy() emits (panel-x, panel-y) pairs whose
+        // valid ranges are the banner max_x/max_y — captured here as the
+        // short/long extents of m_mt_max_{x,y} (which normalizes them to
+        // landscape long/short). Orientation 1/3 carry screen-x on the long
+        // extent and screen-y on the short, 0/2 the reverse, so per-axis the
+        // two extents are swapped: the check must accept points inside the
+        // short x long domain — both components within [0,long] and at least
+        // one within [0,short]. A check against long-for-first/short-for-
+        // second (what 178805b shipped) rejected every point with task x >
+        // (short_extent - xoff)/xs — all right-side operator-bar drags —
+        // silently shrinking large swipes to a bare down+up (deploy never
+        // picked the operator up; measured 401ms -> ~100ms per swipe).
         auto raw_ok = [&](int px, int py) {
             auto [rx, ry] = mt_xy(px, py);
-            return rx >= 0 && rx <= m_mt_max_x && ry >= 0 && ry <= m_mt_max_y;
+            const int lo = std::min(m_mt_max_x, m_mt_max_y);  // short extent
+            const int hi = std::max(m_mt_max_x, m_mt_max_y);  // long extent
+            if (rx < 0 || ry < 0 || rx > hi || ry > hi) return false;
+            return rx <= lo || ry <= lo;  // one axis sits on the short extent
         };
 
         if (!mt_down(x1, y1, kMinitouchClickDelayMs)) return false;
@@ -1691,7 +1704,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.7";
+    return "MaaFastcap-2.0.8";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
