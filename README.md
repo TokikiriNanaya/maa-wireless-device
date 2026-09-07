@@ -181,6 +181,31 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 
 回滚：改回对应 `.bak` 文件名即可。
 
+> **v2.0.5（2026-09-07）**：两件事，同一根线：v2.0.4 的 root 方向对了但语法错了，
+> 且它的静默 input 兜底把失败藏了起来。
+>
+> **1. 启动命令修对**：v2.0.4 用的 `adb shell su 0 <path> -i` 在 Magisk 上起不来——
+> 裸 `su 0 cmd` 形式不会把子进程 stdio 接过来，minitouch 永远不打印 banner，
+> handshake 超时（现场日志 `minitouch handshake timeout`）后 DLL 静默掉到 input 兜底，
+> 部署拖动的 fling 问题（拖了没放下）正是兜底路径的 `input swipe` 造成的。
+> 改为 `adb shell su -c "<path> -i"`（经 shell exec，stdio 正常贯通，真机验证 banner
+> 照常返回）。
+>
+> **2. 移除全部 adb-input 兜底，minitouch 成为唯一触控后端**（与官方
+> MinitouchController 一致：click=down+up、swipe=插值+L 刹车，全走同一条 agent
+> 管道）：`connect()` 里 mt_ensure 失败现在**直接连接失败**（root 探测改为硬门槛）；
+> click/零长 swipe/swipe/touch_down/move/up 的 `input tap`/`input swipe`/
+> `input motionevent` 兜底分支全部删除，agent 不可用时操作返回 false，由 MAA 上层
+> 重试/报错——**不再有静默降级，任何后端问题都会直接暴露**。同时删掉了只为
+> input 命令服务的 dev_x()/dev_y()（display 坐标换算）和 m_contact_pos（只为
+> 合成 motionevent UP 而跟踪触点）。`input keyevent`/`input text` 保留（键盘不走
+> 触控后端，官方亦然）。
+>
+> 换装 v2.0.5 即可（v2.0.4 已保留为 `MaaAdbControlUnit.dll.2.0.4.bak` 可回滚）。
+> 日志判据：`connect OK ... root=1 minitouch=1`；若看到 `minitouch=0` 或
+> `connect failed: minitouch agent unavailable`，说明 agent 起不来，把
+> `maa_fastcap.log` 发回排查——这次不会再无声切到 input 了。
+
 > **v2.0.4（2026-09-07）**：v2.0.3 把 click 切到 `input tap` 的根因诊断错了。真正的根因更
 > 深一层、影响整个 uinput 通道：**minitouch 二进制用 `adb shell <path> -i` 启动，进程身份
 > 是 shell 用户（uid=2000），uinput 设备的 trust 等级 = 创建进程 UID，所以
@@ -191,8 +216,7 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 > `mt_start_agent()` 启动命令从 `adb shell <path> -i` 改为 `adb shell su 0 <path> -i`，
 > 让 minitouch 以 root 身份跑、uinput 设备变 trusted，**所有触摸（click + swipe）继续
 > 走 minitouch 管道、与官方 MinitouchController 逐事件一致，不需要分通道、不需要逐
-> 区域改**。v2.0.3 那个 click 走 input tap 的改动撤销回 mt_click_dev；`input tap` 留作
-> mt_ensure 失败时的最后兜底。真机同页同任务同设备 A/B：minitouch-as-shell swipe 0% 画面
+> 区域改**。v2.0.3 那个 click 走 input tap 的改动撤销回 mt_click_dev。真机同页同任务同设备 A/B：minitouch-as-shell swipe 0% 画面
 > 变化、minitouch-as-root swipe 列表从第一页翻到第二页完整换页。换装 v2.0.4 即可
 > （v2.0.3 已保留为 `MaaAdbControlUnit.dll.2.0.3.bak` 可回滚）。**首次运行会弹一次
 > Magisk "Shell 已被授予超级用户权限" toast**，勾选"始终允许"后不再弹。
