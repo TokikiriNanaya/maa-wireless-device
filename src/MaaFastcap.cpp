@@ -843,7 +843,19 @@ public:
         std::ostringstream cmd;
         cmd << quote_arg(m_adb);
         if (!m_serial.empty()) cmd << " -s " << m_serial;
-        cmd << " shell " << quote_arg(std::string(kMinitouchRemotePath) + " -i");
+        // Spawn minitouch under `su 0` so the agent process runs as root.
+        // uinput devices inherit the trust level of the creating process:
+        // when the agent runs as the unprivileged shell user (uid=2000) the
+        // resulting /dev/uinput device is marked untrusted, and the Arknights
+        // Unity front-end silently drops every touch routed through it
+        // (live-device A/B on 2026-09-07: minitouch-as-shell 0% / 0.16% screen
+        // delta on the squad list swipe and the stage-start "开始突袭"
+        // button; minitouch-as-root 3.33% / 100% complete page flip; `input
+        // tap` is unaffected because it dispatches through the system server's
+        // InputManager, not through an uinput device). Starting as root
+        // promotes the uinput device to trusted, restoring event-for-event
+        // parity with upstream MAA's MinitouchController.
+        cmd << " shell su 0 " << kMinitouchRemotePath << " -i";
         std::string c = cmd.str();
         std::vector<char> cmdline(c.begin(), c.end());
         cmdline.push_back('\0');
@@ -1053,6 +1065,16 @@ public:
         m_mt_wait_acc = 0;
     }
 
+    // Full minitouch click at a task-space point (1280x720). Official
+    // MinitouchController::click is exactly down() then up(); the 50ms press
+    // is the DefaultClickDelay embedded in each packet, and extra_sleep()=100ms.
+    bool mt_click_dev(int x, int y)
+    {
+        bool ok = mt_down(x, y, kMinitouchClickDelayMs) && mt_up(kMinitouchClickDelayMs);
+        if (ok) mt_drain();
+        return ok;
+    }
+
     // Full minitouch swipe at task-space points (1280x720), replicating
     // MinitouchController::swipe + SwipeHelper::interpolate_swipe:
     //   down(x1,y1) [w50]
@@ -1111,17 +1133,21 @@ public:
     bool click(int x, int y) override
     {
         std::lock_guard<std::mutex> lk(m_touch_mu);
-        // click goes through the stock `input tap` (display dev_x/dev_y) rather
-        // than the minitouch uinput agent. Live-device evidence (v2.0.2 field
-        // test, 2026-09-07): on this Redmi K40 / Android 13 + gesture nav, taps
-        // injected through uinput inside the bottom gesture band (display
-        // y > ~90% — the rotated physical left edge, e.g. the stage-start
-        // "开始突袭/开始行动" button at dev 1765,987 / panel 744,17654) are
-        // silently dropped by the system, while `input tap` at the *same*
-        // physical point works (screen visibly advanced; 76%+ frame delta vs
-        // 0.16% for the uinput tap). A single tap has no interpolation/fling
-        // semantics, so input tap is bit-equivalent for click precision and is
-        // exactly what MAA's classic input backend always used for taps.
+        // Click goes through the minitouch uinput agent (mt_click_dev ->
+        // mt_down + mt_up with DefaultClickDelay=50ms). v2.0.4 starts the
+        // agent under `su 0` so its uinput device is trusted, which the
+        // Arknights Unity front-end accepts (see mt_start_agent comment for
+        // the live-device A/B that pinned the trust level as the actual root
+        // cause of the v2.0.2/2.0.3 "tap swallowed" symptom). Coordinate
+        // space is the MAA task space (1280x720) — mt_xy() converts it to
+        // the banner's panel coordinates using Minitoucher::scale().
+        if (mt_ensure()) {
+            return mt_click_dev(x, y);
+        }
+        // Last-resort fallback: stock `input tap` over display coordinates.
+        // This branch should never trigger on a healthy connection (mt_ensure
+        // reconnects automatically), but a non-minitouch fallback keeps the
+        // device in a usable state if the agent binary failed to launch.
         std::string out;
         return adb_shell("input tap " + std::to_string(dev_x(x)) + " " + std::to_string(dev_y(y)), out);
     }
@@ -1147,9 +1173,11 @@ public:
                                y1 <= kOutH * 3 / 4;
 
         if (x1 == x2 && y1 == y2) {
-            // Zero-length swipe == tap at the target point. Route through
-            // `input tap` like click(): uinput taps inside the bottom gesture
-            // band are dropped on this device (see click() comment).
+            // Zero-length swipe == tap at the target point. Routed through
+            // the minitouch uinput agent (trusted under v2.0.4) so the
+            // entire touch surface — taps and real swipes — shares one
+            // event stream identical to upstream MinitouchController.
+            if (mt_ensure()) return mt_click_dev(x2, y2);
             std::string out;
             return adb_shell("input tap " + std::to_string(dev_x(x2)) + " " + std::to_string(dev_y(y2)), out);
         }
@@ -1600,7 +1628,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.3";
+    return "MaaFastcap-2.0.4";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
