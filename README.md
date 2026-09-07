@@ -174,12 +174,27 @@ Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dl
 DLL 会自备份的现场示例（已部署机器上）：
 
 ```
-MaaAdbControlUnit.dll            ← v2.0.7（等 MAA 退出后换装；minitouch 后端，root 启动）
+MaaAdbControlUnit.dll            ← v2.0.8（等 MAA 退出后换装；minitouch 后端，root 启动）
 MaaAdbControlUnit.dll.official.bak   ← 官方原版
 MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
 
 回滚：改回对应 `.bak` 文件名即可。
+
+> **v2.0.8（2026-09-07）**：热修 v2.0.7 的 bounds_check 轴序错误——它把部署拖动
+> 的插值 move **全部拦掉**了（真机 Copilot 表现：干员/障碍物"连拖都拖不出来"）。
+>
+> v2.0.7 加的 raw bounds_check 比较基准写反：第一分量比 `m_mt_max_x`（横屏**长边**）、
+> 第二分量比 `m_mt_max_y`（**短边**）；而 orientation-1/3 的 `mt_xy` 输出是
+> (短轴, 长轴)——检查实际变成了"task x ≤ ~560 才放行"，右侧干员栏（x 到 1224）拖出的
+> 每次部署全部 continue 跳过，swipe 塌缩成原地 down+up（同一拖动实测 401ms→100ms，
+> 100ms = down w50 + up w50）。干员从未被拿起 → "没拖出来"。
+>
+> 修复：按短/长边归一后检查"两分量都在 [0,长边] 且至少一个在 [0,短边]"——这才是
+> 短×长面板真实域，四个 orientation 全部正确；本机 orientation-1 恢复 v2.0.6 行为
+> （move 全发），越界点跳过语义保留。
+>
+> 换装 v2.0.8 即可（v2.0.7 已保留为 `MaaAdbControlUnit.dll.2.0.7.bak` 可回滚）。
 
 > **v2.0.7（2026-09-07）**：全面源码一致性审计后的两处对齐（用户铁律：与官方源码严格
 > 一致，源码里速度这么设计就一定有它的道理）——部署拖动的**速度曲线**此前没跟源码走。
