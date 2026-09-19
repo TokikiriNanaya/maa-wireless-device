@@ -113,7 +113,9 @@ maa_fastcap/
 │   ├── install_opencv.ps1    ← 一次：拉 opencv 4.x headers（并合成 opencv_modules.hpp）
 │   ├── build_import_lib.ps1  ← 从客户端 opencv_world4_maa.dll 生成 .lib
 │   ├── build_local.ps1       ← 本地构建（需要 VS + C++ 桌面工作负载）
-│   ├── install.ps1           ← 部署 DLL 到客户端
+│   ├── install.ps1           ← 部署 DLL 到客户端（同时放置恢复套件）
+│   ├── fastcap-restore.ps1   ← 官方更新覆盖后，一键把自编译 DLL 换回来
+│   ├── fastcap-restore.bat   ← 同上，双击入口
 │   ├── seg_latency.py        ← 按 DLL 换装时刻切分 asst.log，对比换前后延迟
 │   ├── latency_stats.py      ← 解析 asst.log 中 screencap 计时统计
 │   ├── probe_720p.py         ← 独立基准：走与 DLL 相同的 forward 通道测 720p 请求
@@ -180,6 +182,44 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
 
 回滚：改回对应 `.bak` 文件名即可。
+
+### 5.0 官方更新覆盖后的恢复（重要）
+
+**背景**：MAA 客户端更新是**整目录覆盖**（`MaaUpdater` 解开官方包后覆盖根目录全部文件，
+含 `MaaAdbControlUnit.dll`）。所以**每次官方程序更新都会把自编译 DLL 冲掉**，这是设计使然，
+与 DLL 内容无关；而且"更新检测"只看**版本号**（本地 < 远程最新），替换 DLL 不会影响它——
+所以"换回去后官方还提示更新"是正常现象，不是替换操作引入的。
+
+现场判定（3 秒）：
+
+```powershell
+(Get-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll').Length      # 4,211,712 = 我们的 v2.0.8
+# 792,064（约 0.79 MB）= 官方原版 → 已被覆盖
+```
+
+另可看同目录 `.official.bak` / `MaaAdbControlUnit.dll.official-<时间戳>.bak` 的**修改时间**，
+那就是官方更新落地的时间点。
+
+**一键恢复**（客户端目录自带，依赖同目录的 `MaaAdbControlUnit.dll.fastcap-*` 源副本）：
+
+```powershell
+# 直接双击（推荐）
+fastcap-restore.bat
+
+# 或手动
+powershell -ExecutionPolicy Bypass -File E:\MAA\Arknights\fastcap-restore.ps1
+```
+
+脚本行为：① 若 MAA.exe 在运行则拒绝（DLL 被锁）；② 当前已是我们的则跳过；
+③ 否则先把官方版备份成 `MaaAdbControlUnit.dll.official-<时间戳>.bak`，再拷回源副本并校验 md5。
+源副本按版本命名（`...dll.fastcap-2.0.8`），脚本自动探测，升级版本后无需改脚本。
+
+**部署时自动放置**：`scripts/install.ps1` 在拷入 DLL 的同时，会写出
+`MaaAdbControlUnit.dll.fastcap-<ver>` 源副本并把 `fastcap-restore.ps1/.bat` 放到客户端目录。
+
+> **彻底不被覆盖**：MAA 里把「设置 → 更新设置」的**启动时检查更新**关掉、
+> **自动下载更新包**关掉（配置项 `Update.CheckOnStartup` / `Update.AutoDownloadUpdatePackage`），
+> 就不会再提示/下载/覆盖。代价是需手动升级，升级完再跑一次 `fastcap-restore.bat`。
 
 > **v2.0.8（2026-09-07）**：热修 v2.0.7 的 bounds_check 轴序错误——它把部署拖动
 > 的插值 move **全部拦掉**了（真机 Copilot 表现：干员/障碍物"连拖都拖不出来"）。
