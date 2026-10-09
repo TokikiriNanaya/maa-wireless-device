@@ -176,7 +176,7 @@ Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dl
 DLL 会自备份的现场示例（已部署机器上）：
 
 ```
-MaaAdbControlUnit.dll            ← v2.0.9（等 MAA 退出后换装；minitouch 后端，root 启动）
+MaaAdbControlUnit.dll            ← v2.0.10（等 MAA 退出后换装；minitouch 后端，root 启动）
 MaaAdbControlUnit.dll.official.bak   ← 官方原版
 MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
@@ -193,7 +193,7 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 现场判定（3 秒）：
 
 ```powershell
-(Get-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll').Length      # 4,212,736 = 我们的 v2.0.9
+(Get-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll').Length      # 4,136,960 = 我们的 v2.0.10
 # 792,064（约 0.79 MB）= 官方原版 → 已被覆盖
 ```
 
@@ -212,7 +212,7 @@ powershell -ExecutionPolicy Bypass -File E:\MAA\Arknights\fastcap-restore.ps1
 
 脚本行为：① 若 MAA.exe 在运行则拒绝（DLL 被锁）；② 当前已是我们的则跳过；
 ③ 否则先把官方版备份成 `MaaAdbControlUnit.dll.official-<时间戳>.bak`，再拷回源副本并校验 md5。
-源副本按版本命名（`...dll.fastcap-2.0.9`），脚本自动探测，升级版本后无需改脚本。
+源副本按版本命名（`...dll.fastcap-2.0.10`），脚本自动探测，升级版本后无需改脚本。
 
 **部署时自动放置**：`scripts/install.ps1` 在拷入 DLL 的同时，会写出
 `MaaAdbControlUnit.dll.fastcap-<ver>` 源副本并把 `fastcap-restore.ps1/.bat` 放到客户端目录。
@@ -220,6 +220,27 @@ powershell -ExecutionPolicy Bypass -File E:\MAA\Arknights\fastcap-restore.ps1
 > **彻底不被覆盖**：MAA 里把「设置 → 更新设置」的**启动时检查更新**关掉、
 > **自动下载更新包**关掉（配置项 `Update.CheckOnStartup` / `Update.AutoDownloadUpdatePackage`），
 > 就不会再提示/下载/覆盖。代价是需手动升级，升级完再跑一次 `fastcap-restore.bat`。
+
+> **v2.0.10（2026-10-09）**：host 解码从 stb_image 换成 `cv::imdecode`
+> （libjpeg-turbo，即 MAA 客户端自带 `opencv_world4_maa.dll` 里的同一实现）。
+> >
+> > v2.0.9 真机复验**完全达标**（n=2438 帧）：截图 p50 105→**84ms**、帧间隔 p50
+> > 113→**86ms**、中位帧率 8.8→**11.6 FPS**、端到端 p50 ~127→**~100ms**（识别+
+> > 决策派发 p50 22→16ms）——21ms/帧与探针预测的 22ms 吻合。
+> >
+> > 剩下 host 侧 ~20ms 的拆解（C++ A/B 实测，200 帧/轮）：stb 解码 9.6ms +
+> > 逐像素 R/B 交换循环 ~10ms。`cv::imdecode` 直接出 BGR，**解码 5.4ms 且交换
+> > 循环整个消失** → 省 **14.6ms/帧**。DLL 同时小了 76KB（stb_image 移除）。
+> >
+> > 正确性验证（`tools/match_ab_test.cpp`，真机实时帧 + 191 个 MAA 真模板，
+> > TM_CCOEFF_NORMED）：两条解码路径**模板匹配决策完全等效**——0 个位置错位、
+> > 0 个阈值决策翻转（0.7/0.8/0.9 三档）、真实匹配（score 0.91/0.97/0.99）分数差
+> > ≤0.00003。唯一差异是解码器舍入：2.2% 采样点相差 ≤3/255（stb 与 libjpeg-turbo
+> > 的 IDCT/上采样精度不同，两者都是"正确"解码），对匹配分数影响 <0.001。
+> > squash 兜底路径（DroidCast 万一返回原生 2400×1080）同样 A/B 验证通过。
+> >
+> > 预期：截图 p50 84→~70ms、端到端 ~100→~85ms、中位帧率 11.6→~13.9 FPS
+> > （**待真机复验**）。
 
 > **v2.0.9（2026-10-09）**：截图通道改**长连接（keep-alive）**，消掉每次截图新建 TCP
 > 连接的开销。起因是延迟实测（`asst.log` n=47253 帧）：端到端 p50 ≈ 127 ms，其中截图

@@ -158,8 +158,15 @@ adb 数据通道：
   v1.5.0 起 med **112ms**，高负载连续识别段 97–101ms；p90 199ms、max 258ms
 - v2.0.9 起截图改 **keep-alive 长连接**（不再每帧新建 TCP 连接）：探针实测
   forward 通道新连接 p50 93.6ms → 长连接 p50 71.2ms（省 ~22ms，即 adb 为每个
-  host 侧新连接新开 device stream 的成本）。asst.log 口径 screencap p50 105ms
-  → 预期 ~83ms、端到端 p50 ~127→~105ms（**待真机复验**）
+  host 侧新连接新开 device stream 的成本）。**真机已复验达标**（n=2438 帧）：
+  screencap p50 105→**84ms**、帧间隔 p50 113→**86ms**、中位帧率 8.8→**11.6 FPS**、
+  端到端 p50 ~127→**~100ms**
+- v2.0.10 起 host 解码 stb_image → `cv::imdecode`（libjpeg-turbo，直接出 BGR，
+  逐像素 R/B 交换循环整个消失）：C++ A/B 实测旧路径（stb+swap）20.1ms →
+  新路径 5.4ms，**省 14.6ms/帧**。模板匹配决策等效性已用 191 个真模板验证
+  （0 位置错位、0 阈值决策翻转、真实匹配分数差 ≤0.00003；仅解码器舍入差
+  ≤3/255 @ 2.2% 采样点）。预期 screencap p50 84→~70ms、端到端 ~85ms
+  （**待真机复验**）
 
 ### 6.2 无线设备自动预连接（ensure_attached）
 
