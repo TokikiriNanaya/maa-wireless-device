@@ -574,6 +574,7 @@ public:
     {
         body.clear();
         std::lock_guard<std::mutex> lk(m_cap_mu);
+        const auto t_http0 = GetTickCount64();   // phase timing (diagnostic)
         for (int attempt = 0; attempt < 2; ++attempt) {
             if (m_cap_sock == INVALID_SOCKET) {
                 m_cap_sock = connect_tcp("127.0.0.1", kDroidCastPort, kDroidCastConnectTimeoutMs);
@@ -652,6 +653,7 @@ public:
                 cap_sock_close();
                 continue;
             }
+            m_last_http_ms = (int)(GetTickCount64() - t_http0);   // phase timing
             return true;
         }
         return false;
@@ -671,6 +673,7 @@ public:
     // synchronously and allocates a fresh output buffer per call.
     bool decode_screenshot(const std::string& body, cv::Mat& image)
     {
+        const auto t_dec0 = GetTickCount64();   // phase timing (diagnostic)
         cv::Mat buf(1, (int)body.size(), CV_8UC1, const_cast<char*>(body.data()));
         cv::Mat decoded = cv::imdecode(buf, cv::IMREAD_COLOR | cv::IMREAD_IGNORE_ORIENTATION);
         if (decoded.empty()) return false;
@@ -700,6 +703,7 @@ public:
             // decoded buffer is freshly allocated per call, so sharing it
             // with the caller is safe).
             image = decoded;
+            m_last_dec_ms = (int)(GetTickCount64() - t_dec0);   // phase timing
             return true;
         }
 
@@ -727,6 +731,7 @@ public:
                 }
             }
         }
+        m_last_dec_ms = (int)(GetTickCount64() - t_dec0);   // phase timing
         return !image.empty();
     }
 
@@ -768,12 +773,52 @@ public:
     {
         std::string body;
         if (http_screenshot(body)) {
-            return decode_screenshot(body, image);
+            if (!decode_screenshot(body, image)) return false;
         }
-        // Channel-level failure: try to self-heal once, then one more shot.
-        repair_channel();
-        if (!http_screenshot(body)) return false;
-        return decode_screenshot(body, image);
+        else {
+            // Channel-level failure: try to self-heal once, then one more shot.
+            repair_channel();
+            if (!http_screenshot(body)) return false;
+            if (!decode_screenshot(body, image)) return false;
+        }
+        diag_track_frame(body.size());
+        return true;
+    }
+
+    // ---- screencap phase timing (diagnostic) -------------------------------
+    // Rolling samples of the two phases so maa_fastcap.log can answer
+    // "where did the frame time go" without a profiler: HTTP round trip
+    // (connect/reuse + transfer + device encode) vs host decode.
+    void diag_track_frame(size_t body_bytes)
+    {
+        m_diag_http.push_back(m_last_http_ms);
+        m_diag_dec.push_back(m_last_dec_ms);
+        m_diag_bytes.push_back((long long)body_bytes);
+        if (m_diag_http.size() > 512) m_diag_http.erase(m_diag_http.begin());
+        if (m_diag_dec.size() > 512) m_diag_dec.erase(m_diag_dec.begin());
+        if (m_diag_bytes.size() > 512) m_diag_bytes.erase(m_diag_bytes.begin());
+        if (++m_diag_frames % 200 != 0) return;
+        diag("screencap phases n=" + std::to_string(m_diag_frames) +
+             " http p50=" + std::to_string(diag_p50(m_diag_http)) +
+             " p90=" + std::to_string(diag_p90(m_diag_http)) +
+             " dec p50=" + std::to_string(diag_p50(m_diag_dec)) +
+             " p90=" + std::to_string(diag_p90(m_diag_dec)) +
+             " bytes p50=" + std::to_string(diag_p50(m_diag_bytes)) +
+             " p90=" + std::to_string(diag_p90(m_diag_bytes)));
+    }
+    static int diag_p50(std::vector<long long>& v)
+    {
+        if (v.empty()) return -1;
+        std::vector<long long> s(v);
+        std::sort(s.begin(), s.end());
+        return (int)s[s.size() / 2];
+    }
+    static int diag_p90(std::vector<long long>& v)
+    {
+        if (v.empty()) return -1;
+        std::vector<long long> s(v);
+        std::sort(s.begin(), s.end());
+        return (int)s[std::min<size_t>(s.size() - 1, (size_t)(s.size() * 0.9))];
     }
 
     // ---- touch via minitouch socket (minitouch-only) ---------------------
@@ -1755,6 +1800,12 @@ private:
     // pathological concurrent call is one dropped frame + one retry.
     SOCKET m_cap_sock = INVALID_SOCKET;
     std::mutex m_cap_mu;
+    // Screencap phase timing (diagnostic): last frame's phases + rolling
+    // window, summarised into maa_fastcap.log every 200 frames.
+    int m_last_http_ms = 0;
+    int m_last_dec_ms = 0;
+    std::vector<long long> m_diag_http, m_diag_dec, m_diag_bytes;
+    long long m_diag_frames = 0;
     long long m_last_repair_ms = 0;
     // ---- minitouch agent state (see mt_* above) -------------------------
     // Since v2.0.5 the agent runs as `adb shell su -c <path> -i` — root so
@@ -1787,7 +1838,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.10";
+    return "MaaFastcap-2.0.11";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(

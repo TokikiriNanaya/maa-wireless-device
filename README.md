@@ -176,7 +176,7 @@ Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dl
 DLL 会自备份的现场示例（已部署机器上）：
 
 ```
-MaaAdbControlUnit.dll            ← v2.0.10（等 MAA 退出后换装；minitouch 后端，root 启动）
+MaaAdbControlUnit.dll            ← v2.0.11（minitouch 后端，root 启动）
 MaaAdbControlUnit.dll.official.bak   ← 官方原版
 MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
@@ -193,7 +193,7 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 现场判定（3 秒）：
 
 ```powershell
-(Get-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll').Length      # 4,136,960 = 我们的 v2.0.10
+(Get-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll').Length      # 4,144,640 = 我们的 v2.0.11
 # 792,064（约 0.79 MB）= 官方原版 → 已被覆盖
 ```
 
@@ -212,7 +212,7 @@ powershell -ExecutionPolicy Bypass -File E:\MAA\Arknights\fastcap-restore.ps1
 
 脚本行为：① 若 MAA.exe 在运行则拒绝（DLL 被锁）；② 当前已是我们的则跳过；
 ③ 否则先把官方版备份成 `MaaAdbControlUnit.dll.official-<时间戳>.bak`，再拷回源副本并校验 md5。
-源副本按版本命名（`...dll.fastcap-2.0.10`），脚本自动探测，升级版本后无需改脚本。
+源副本按版本命名（`...dll.fastcap-2.0.11`），脚本自动探测，升级版本后无需改脚本。
 
 **部署时自动放置**：`scripts/install.ps1` 在拷入 DLL 的同时，会写出
 `MaaAdbControlUnit.dll.fastcap-<ver>` 源副本并把 `fastcap-restore.ps1/.bat` 放到客户端目录。
@@ -239,8 +239,26 @@ powershell -ExecutionPolicy Bypass -File E:\MAA\Arknights\fastcap-restore.ps1
 > > 的 IDCT/上采样精度不同，两者都是"正确"解码），对匹配分数影响 <0.001。
 > > squash 兜底路径（DroidCast 万一返回原生 2400×1080）同样 A/B 验证通过。
 > >
-> > 预期：截图 p50 84→~70ms、端到端 ~100→~85ms、中位帧率 11.6→~13.9 FPS
-> > （**待真机复验**）。
+> > 预期：截图 p50 84→~70ms、端到端 ~100→~85ms、中位帧率 11.6→~13.9 FPS。
+> >
+> > **真机复验（2026-10-09，经 v2.0.11 诊断版分项计时定案）**：首次复验截图
+> > p50 94ms 未达标；免换装取证排除内容混淆（两次同为 MultiCopilot 战斗、同结构
+> > 子任务）、连接故障（运行窗口零 repair/重试/hung）、静态链路差异（两边战斗
+> > 第一分钟都是 ~83ms）——该次是会话级 http 漂移（约 +25ms，战前/战斗/战后所有
+> > 阶段同步变慢，识别也 16→22ms），不是解码回归。环境正常后复跑：**截图 p50
+> > 76ms（p90 90 / p99 103）、帧间隔 p50 80ms、12.3 FPS**；诊断版打出 dec
+> > p50≈0–5ms / http p50 63ms / bytes p50≈700KB → 700KB÷63ms≈11.1MB/s，正是
+> > adb forward 吞吐上限——**截图已纯传输 bound，host 解码优化确认生效**
+> > （decode 20→~5ms，且已小到中位耗时里看不见）。
+>
+> **v2.0.11（2026-10-09）**：截图通道加**分项相位计时**（原为诊断，转常驻）——
+> `http_screenshot()` 与 `decode_screenshot()` 各自计时（`m_last_http_ms` /
+> `m_last_dec_ms`），滚动 512 样本窗口，每 200 帧往 `maa_fastcap.log` 打一行：
+> `screencap phases n=… http p50=… p90=… dec p50=… p90=… bytes p50=… p90=…`。
+> 零依赖（GetTickCount64 + vector，每帧仅几次 push_back），就是它刚把
+> "v2.0.10 延迟回归"一案拆穿：dec 与 http 分家、传输 bound 一眼可辨。
+> 读表注意：dec 计时受 GetTickCount64 的 **15.6ms 刻度量化**——p50=0/p90=16
+> 表示"多数解码 <8ms、少数跨过一个 tick"，别读成"解码要 16ms"。
 
 > **v2.0.9（2026-10-09）**：截图通道改**长连接（keep-alive）**，消掉每次截图新建 TCP
 > 连接的开销。起因是延迟实测（`asst.log` n=47253 帧）：端到端 p50 ≈ 127 ms，其中截图
