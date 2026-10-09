@@ -156,6 +156,10 @@ adb 数据通道：
 - 路径：每次 spawn adb 的开销消失；常驻 HTTP 连接每次仅一次 TCP 往返
 - 实测（asst.log screencap 计时，同一无线真机 A/B）：v1.4.0 med 178ms →
   v1.5.0 起 med **112ms**，高负载连续识别段 97–101ms；p90 199ms、max 258ms
+- v2.0.9 起截图改 **keep-alive 长连接**（不再每帧新建 TCP 连接）：探针实测
+  forward 通道新连接 p50 93.6ms → 长连接 p50 71.2ms（省 ~22ms，即 adb 为每个
+  host 侧新连接新开 device stream 的成本）。asst.log 口径 screencap p50 105ms
+  → 预期 ~83ms、端到端 p50 ~127→~105ms（**待真机复验**）
 
 ### 6.2 无线设备自动预连接（ensure_attached）
 

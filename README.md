@@ -176,7 +176,7 @@ Copy-Item 'D:\path\MaaAdbControlUnit.dll' 'E:\MAA\Arknights\MaaAdbControlUnit.dl
 DLL 会自备份的现场示例（已部署机器上）：
 
 ```
-MaaAdbControlUnit.dll            ← v2.0.8（等 MAA 退出后换装；minitouch 后端，root 启动）
+MaaAdbControlUnit.dll            ← v2.0.9（等 MAA 退出后换装；minitouch 后端，root 启动）
 MaaAdbControlUnit.dll.official.bak   ← 官方原版
 MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 ```
@@ -193,7 +193,7 @@ MaaAdbControlUnit.dll.1.5.0.bak  ← 各历史版本备份链（1.0.0~1.6.4）
 现场判定（3 秒）：
 
 ```powershell
-(Get-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll').Length      # 4,211,712 = 我们的 v2.0.8
+(Get-Item 'E:\MAA\Arknights\MaaAdbControlUnit.dll').Length      # 4,212,736 = 我们的 v2.0.9
 # 792,064（约 0.79 MB）= 官方原版 → 已被覆盖
 ```
 
@@ -212,7 +212,7 @@ powershell -ExecutionPolicy Bypass -File E:\MAA\Arknights\fastcap-restore.ps1
 
 脚本行为：① 若 MAA.exe 在运行则拒绝（DLL 被锁）；② 当前已是我们的则跳过；
 ③ 否则先把官方版备份成 `MaaAdbControlUnit.dll.official-<时间戳>.bak`，再拷回源副本并校验 md5。
-源副本按版本命名（`...dll.fastcap-2.0.8`），脚本自动探测，升级版本后无需改脚本。
+源副本按版本命名（`...dll.fastcap-2.0.9`），脚本自动探测，升级版本后无需改脚本。
 
 **部署时自动放置**：`scripts/install.ps1` 在拷入 DLL 的同时，会写出
 `MaaAdbControlUnit.dll.fastcap-<ver>` 源副本并把 `fastcap-restore.ps1/.bat` 放到客户端目录。
@@ -220,6 +220,26 @@ powershell -ExecutionPolicy Bypass -File E:\MAA\Arknights\fastcap-restore.ps1
 > **彻底不被覆盖**：MAA 里把「设置 → 更新设置」的**启动时检查更新**关掉、
 > **自动下载更新包**关掉（配置项 `Update.CheckOnStartup` / `Update.AutoDownloadUpdatePackage`），
 > 就不会再提示/下载/覆盖。代价是需手动升级，升级完再跑一次 `fastcap-restore.bat`。
+
+> **v2.0.9（2026-10-09）**：截图通道改**长连接（keep-alive）**，消掉每次截图新建 TCP
+> 连接的开销。起因是延迟实测（`asst.log` n=47253 帧）：端到端 p50 ≈ 127 ms，其中截图
+> 105 ms，循环被截图卡死（帧间隔 p50 113 ms，中位 8.8 FPS）。
+> >
+> > 拆解 80 ms 的 DroidCast HTTP 往返：TCP connect 0.7 ms + 固定开销 ~20 ms（连 64px
+> > 小图也要 20 ms）+ ~45 ms 传 490 KB（adb forward 吞吐 ~11 MB/s，设备 5G/866Mbps
+> > 不是射频瓶颈）+ ~12 ms 设备端缩放/JPEG。实测**新建连接比 keep-alive 多花 ~22 ms**
+> （forward+新连接 p50 93.6 ms vs forward+keep-alive p50 71.2 ms，p90 106→80）——
+> 这 22 ms 是 adb 为每个 host 侧新连接新开一条到设备的 stream 的成本。
+> >
+> > 实现：`http_screenshot()` 改为复用单条 socket（`Connection: close` 去掉，按
+> > `Content-Length` 精确读完即返回，不再等对端关包），失败自动换新 socket 重试一次；
+> > `repair_channel()`（重建 forward）与 `teardown()` 会同步关掉旧 socket。稳定性：
+> > 200 连发 0 失败，空闲 20 s 后仍存活（仅长空闲后首帧 138–193 ms，任务间无所谓）。
+> >
+> > 预期：截图 p50 105→~83 ms、端到端 p50 ~127→~105 ms、中位帧率 8.8→~11 FPS。
+> > 已测量但**未采用**的选项：降 JPEG 质量（DroidCast 完全忽略 quality 参数，
+> > q85/q50 都是 ~499 KB）、关 WiFi power_save（+0.1 ms，无变化）、直连设备 LAN
+> > （每次新连接 296 ms，比 forward 慢 3.5×）。因尾插损坏无法使用 USB 有线。
 
 > **v2.0.8（2026-09-07）**：热修 v2.0.7 的 bounds_check 轴序错误——它把部署拖动
 > 的插值 move **全部拦掉**了（真机 Copilot 表现：干员/障碍物"连拖都拖不出来"）。
