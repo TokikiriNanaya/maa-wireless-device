@@ -523,71 +523,140 @@ public:
 
     // ---- screencap via DroidCast ----------------------------------------
 
-    // One raw HTTP round-trip; returns the JPEG body (empty on failure).
-    // Failures are logged so maa_fastcap.log explains WHY a screencap died
-    // (v1.5 silently returned false and left no trace in the log).
+    // Case-insensitive "Content-Length: N" lookup in an HTTP response head.
+    static bool http_content_length(const std::string& head, long long& out)
+    {
+        std::string lower;
+        lower.reserve(head.size());
+        for (char c : head) {
+            lower.push_back((c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c);
+        }
+        const std::string key = "content-length:";
+        size_t p = lower.find(key);
+        if (p == std::string::npos) return false;
+        p += key.size();
+        while (p < lower.size() && (lower[p] == ' ' || lower[p] == '\t')) ++p;
+        long long v = 0;
+        bool any = false;
+        while (p < lower.size() && lower[p] >= '0' && lower[p] <= '9') {
+            v = v * 10 + (lower[p] - '0');
+            ++p;
+            any = true;
+        }
+        if (!any) return false;
+        out = v;
+        return true;
+    }
+
+    void cap_sock_close()
+    {
+        if (m_cap_sock != INVALID_SOCKET) {
+            closesocket(m_cap_sock);
+            m_cap_sock = INVALID_SOCKET;
+        }
+    }
+
+    // One HTTP/1.1 round-trip over a PERSISTENT connection; returns the JPEG
+    // body (empty on failure). Failures are logged so maa_fastcap.log
+    // explains WHY a screencap died (v1.5 silently returned false and left no
+    // trace in the log).
+    //
+    // Why the socket stays open: on this device (wireless adb) a fresh TCP
+    // connection per frame costs ~22 ms. The local connect() itself is only
+    // 0.7 ms, but adb has to open a new stream to the device for every
+    // host-side connection. Measured (25 frames each, Redmi K40 over wifi):
+    //   new connection per frame : p50 84 ms, p90 106, max 185
+    //   one connection reused    : p50 71 ms, p90  80, max  88
+    // Stability verified before adopting: 200 consecutive requests on a single
+    // connection with 0 failures, and the socket survives 20 s of idle (only
+    // the first frame after a long idle is slower, which does not matter
+    // between tasks). Any socket error drops the connection and retries once
+    // on a fresh one — no silent degradation, failures still reach MAA.
     bool http_screenshot(std::string& body)
     {
         body.clear();
-        SOCKET sock = connect_tcp("127.0.0.1", kDroidCastPort, kDroidCastConnectTimeoutMs);
-        if (sock == INVALID_SOCKET) {
-            diag("screencap: connect 127.0.0.1:" + std::to_string(kDroidCastPort) +
-                 " failed (forward/droidcast down?)");
-            return false;
-        }
+        std::lock_guard<std::mutex> lk(m_cap_mu);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (m_cap_sock == INVALID_SOCKET) {
+                m_cap_sock = connect_tcp("127.0.0.1", kDroidCastPort, kDroidCastConnectTimeoutMs);
+                if (m_cap_sock == INVALID_SOCKET) {
+                    diag("screencap: connect 127.0.0.1:" + std::to_string(kDroidCastPort) +
+                         " failed (forward/droidcast down?)");
+                    return false;
+                }
+            }
 
-        // Ask DroidCast to downscale to 1280x720 *on the device* (portrait
-        // write -> landscape 720p frame, see constants above). This cuts
-        // encode time + bytes on the wire vs the native 2400x1080 frame.
-        const std::string req =
-            "GET /screenshot?format=jpeg&width=" + std::to_string(kRequestW) +
-            "&height=" + std::to_string(kRequestH) +
-            "&quality=85 HTTP/1.1\r\n"
-            "Host: localhost\r\nConnection: close\r\n\r\n";
+            // Ask DroidCast to downscale to 1280x720 *on the device* (portrait
+            // write -> landscape 720p frame, see constants above). This cuts
+            // encode time + bytes on the wire vs the native 2400x1080 frame.
+            // No `Connection: close` -> HTTP/1.1 keep-alive, socket reused.
+            const std::string req =
+                "GET /screenshot?format=jpeg&width=" + std::to_string(kRequestW) +
+                "&height=" + std::to_string(kRequestH) +
+                "&quality=85 HTTP/1.1\r\n"
+                "Host: localhost\r\n\r\n";
 
-        if (!send_all(sock, req.data(), req.size())) {
-            diag("screencap: send request failed");
-            closesocket(sock);
-            return false;
-        }
-
-        // Read all of response (a few MB max).
-        std::string raw;
-        raw.reserve(4 * 1024 * 1024);
-        char chunk[16 * 1024];
-        auto deadline = GetTickCount64() + kJpegHttpTimeoutMs;
-        while (true) {
-            fd_set rfds; FD_ZERO(&rfds); FD_SET(sock, &rfds);
-            timeval tv = { 0, 50000 };
-            int sr = select(0, &rfds, nullptr, nullptr, &tv);
-            if (sr <= 0) {
-                if (GetTickCount64() > deadline) break;
+            if (!send_all(m_cap_sock, req.data(), req.size())) {
+                diag("screencap: send request failed");
+                cap_sock_close();
                 continue;
             }
-            int n = ::recv(sock, chunk, sizeof(chunk), 0);
-            if (n <= 0) break;
-            raw.append(chunk, n);
-            deadline = GetTickCount64() + kJpegHttpTimeoutMs;
-        }
-        closesocket(sock);
-        if (raw.empty()) {
-            diag("screencap: no response from droidcast (hung?)");
-            return false;
-        }
 
-        // Split header / body at \r\n\r\n.
-        size_t hdr_end = raw.find("\r\n\r\n");
-        if (hdr_end == std::string::npos) {
-            diag("screencap: malformed http response");
-            return false;
+            // Read the response head, then exactly Content-Length body bytes.
+            // Unlike the old "read until the peer closes" loop this returns as
+            // soon as the body is complete (the peer no longer closes it).
+            std::string raw;
+            raw.reserve(512 * 1024);
+            char chunk[16 * 1024];
+            auto deadline = GetTickCount64() + kJpegHttpTimeoutMs;
+            size_t hdr_end = std::string::npos;
+            long long content_len = -1;
+            while (true) {
+                if (hdr_end != std::string::npos && content_len >= 0 &&
+                    (long long)(raw.size() - (hdr_end + 4)) >= content_len) {
+                    break;  // body complete
+                }
+                fd_set rfds; FD_ZERO(&rfds); FD_SET(m_cap_sock, &rfds);
+                timeval tv = { 0, 50000 };
+                int sr = select(0, &rfds, nullptr, nullptr, &tv);
+                if (sr <= 0) {
+                    if (GetTickCount64() > deadline) break;
+                    continue;
+                }
+                int n = ::recv(m_cap_sock, chunk, sizeof(chunk), 0);
+                if (n <= 0) break;  // peer closed / error
+                raw.append(chunk, n);
+                deadline = GetTickCount64() + kJpegHttpTimeoutMs;
+                if (hdr_end == std::string::npos) {
+                    hdr_end = raw.find("\r\n\r\n");
+                    if (hdr_end != std::string::npos &&
+                        !http_content_length(raw.substr(0, hdr_end), content_len)) {
+                        diag("screencap: response without Content-Length");
+                        break;
+                    }
+                }
+            }
+
+            if (hdr_end == std::string::npos || content_len < 0) {
+                diag("screencap: malformed http response");
+                cap_sock_close();
+                continue;
+            }
+            if ((long long)(raw.size() - (hdr_end + 4)) < content_len) {
+                diag("screencap: no response from droidcast (hung?)");
+                cap_sock_close();
+                continue;
+            }
+            body.assign(raw, hdr_end + 4, (size_t)content_len);
+            // A valid JPEG always starts with FFD8.
+            if (body.size() < 4 || (uint8_t)body[0] != 0xFF || (uint8_t)body[1] != 0xD8) {
+                diag("screencap: response is not a jpeg (size=" + std::to_string(body.size()) + ")");
+                cap_sock_close();
+                continue;
+            }
+            return true;
         }
-        body = raw.substr(hdr_end + 4);
-        // A valid JPEG always starts with FFD8.
-        if (body.size() < 4 || (uint8_t)body[0] != 0xFF || (uint8_t)body[1] != 0xD8) {
-            diag("screencap: response is not a jpeg (size=" + std::to_string(body.size()) + ")");
-            return false;
-        }
-        return true;
+        return false;
     }
 
     // Decode JPEG body into image. Returns false when the frame itself is
@@ -678,6 +747,8 @@ public:
         m_last_repair_ms = now;
         diag("repairing screenshot channel (droidcast/forward)");
 
+        // The rebuilt forward invalidates any cached screencap socket.
+        cap_sock_close();
         ensure_attached();
         // Kill stale DroidCast and drop a possibly zombie forward first.
         adb_shell("pkill -f com.rayworks.droidcast.Main");
@@ -1646,6 +1717,7 @@ private:
         // child dies with it. Adb may already be gone at MAA shutdown —
         // failures are harmless.
         mt_close();
+        cap_sock_close();
     }
 
     std::string m_adb;
@@ -1672,6 +1744,14 @@ private:
     int m_sdk = 0;   // ro.build.version.sdk; read at connect (swipe path)
     std::mutex m_touch_mu;
     std::mutex m_chan_mu;
+    // Persistent DroidCast HTTP connection (see http_screenshot): reused
+    // across frames because a fresh connection costs ~22 ms on wireless adb.
+    // http_screenshot() holds m_cap_mu while using the socket; repair_channel()
+    // closes it on the same screencap thread *after* http_screenshot() has
+    // returned (locks are never nested — no deadlock). Worst case in a
+    // pathological concurrent call is one dropped frame + one retry.
+    SOCKET m_cap_sock = INVALID_SOCKET;
+    std::mutex m_cap_mu;
     long long m_last_repair_ms = 0;
     // ---- minitouch agent state (see mt_* above) -------------------------
     // Since v2.0.5 the agent runs as `adb shell su -c <path> -i` — root so
@@ -1704,7 +1784,7 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.8";
+    return "MaaFastcap-2.0.9";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
