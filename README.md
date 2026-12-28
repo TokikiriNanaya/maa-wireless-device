@@ -75,7 +75,7 @@ maa_fastcap/
 │   └── maa_watchdog/            ← 独立外部看门狗（零改动官方文件，自管进程/ADB/游戏重启）
 └── docs/
     ├── MaaFw-plugin-mode.md     ← 新版 MaaFw 插件模式原理与安装/更新说明
-    └── MaaFastcap-vs-Official.md← 与官方实现对比、设计细节与版本演进记录
+    └── MaaFastcap-vs-Official.md← 与官方方案对比、现行设计要点与源码函数速查
 ```
 
 ## 构建
@@ -101,7 +101,9 @@ maa_fastcap/
 本仓库代码以 **AGPL-3.0** 发布（与 MAA 官方仓库兼容）。
 
 - `opencv_world4_maa.dll`：MAA 客户端自带的 OpenCV 构建（OpenCV 许可证）。
-- `DroidCast-debug-1.3.0.apk`：上游 DroidCast 截图服务（GPL 许可证，详见上游仓库说明；作为外部独立进程在设备端运行并通过 HTTP 通信）。
-- `minitouch`：DeviceFarmer 的 minitouch 二进制（GPLv3；作为独立设备端进程通过 stdio 管道通信）。若向官方仓库分发包含内嵌二进制的打包产物，需遵守上游各组件的源码与许可证披露要求。
+- `DroidCast-debug-1.3.0.apk`：上游 [rayworks/DroidCast](https://github.com/rayworks/DroidCast) 截图服务（**Apache-2.0**；作为外部独立进程在设备端运行并通过 HTTP 通信）。
+- `minitouch`：[DeviceFarmer/minitouch](https://github.com/DeviceFarmer/minitouch) 二进制（**Apache-2.0**；作为独立设备端进程通过 stdio 管道通信）。
+
+以上第三方组件若随发布包再分发，保留其 Apache-2.0 许可证与版权声明即可（无需向官方主仓合并任何第三方二进制）。
 
 详细维护约定见 [`AGENTS.md`](AGENTS.md)。
