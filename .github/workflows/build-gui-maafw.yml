@@ -48,7 +48,7 @@ jobs:
         run: python scripts/apply_gui_patch.py official-maa
 
       - name: Publish patched MAA.dll
-        run: dotnet publish official-maa/src/MaaWpfGui/MaaWpfGui.csproj -c Release -r win-x64 --self-contained true -o gui-publish
+        run: dotnet publish official-maa/src/MaaWpfGui/MaaWpfGui.csproj -c Release -r win-x64 --self-contained true -p:InformationalVersion=${{ inputs.maa_tag }} -o gui-publish
 
       - name: Setup MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
