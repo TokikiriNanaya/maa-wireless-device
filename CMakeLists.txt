@@ -69,7 +69,6 @@ endif()
 if(EXISTS "${OPENCV_INCLUDE}/opencv2/core/mat.hpp")
     target_include_directories(MaaFastcap PRIVATE
         "${OPENCV_INCLUDE}"
-        "${CMAKE_SOURCE_DIR}/externals"   # (legacy: stb_image.h — no longer used since v2.0.10 decodes via cv::imdecode)
     )
 else()
     message(WARNING
@@ -87,6 +86,7 @@ target_compile_definitions(MaaFastcap PRIVATE
 
 target_compile_options(MaaFastcap PRIVATE
     /W4
+    /utf-8
     /permissive-
     /Zc:__cplusplus
 )

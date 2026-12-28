@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $dll      = Join-Path $repoRoot 'out\MaaAdbControlUnit.dll'
 $opencv   = Join-Path $repoRoot 'out\opencv_world4_maa.dll'
 

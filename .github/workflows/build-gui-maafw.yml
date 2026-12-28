@@ -71,7 +71,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path bundle
           Copy-Item build-plugin/Release/MaaLinuxControlUnit.dll bundle/
           Copy-Item gui-publish/MAA.dll bundle/
-          Copy-Item scripts/INSTALL-MAAFW.md bundle/INSTALL.md
+          Copy-Item docs/MaaFw-plugin-mode.md bundle/INSTALL.md
           Compress-Archive -Path bundle/* -DestinationPath "MaaFastcap-maafw-${{ inputs.maa_tag }}.zip" -Force
 
       - name: Upload artifact
