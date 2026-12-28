@@ -67,11 +67,21 @@ jobs:
           cmake --build build-plugin --config Release --parallel
 
       - name: Package bundle
+        id: pkg
         run: |
-          New-Item -ItemType Directory -Force -Path bundle
+          $bytes = [System.IO.File]::ReadAllBytes('build-plugin/Release/MaaLinuxControlUnit.dll')
+          $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+          $m = [regex]::Match($ascii, 'MaaFastcap-(\d+\.\d+\.\d+)')
+          if (-not $m.Success) { throw "Could not read plugin version from built DLL" }
+          $ver = $m.Groups[1].Value
+          Write-Host "Plugin version: $ver"
+          "plugin_ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+          New-Item -ItemType Directory -Force -Path bundle | Out-Null
           Copy-Item build-plugin/Release/MaaLinuxControlUnit.dll bundle/
           Copy-Item gui-publish/MAA.dll bundle/
-          Copy-Item docs/MaaFw-plugin-mode.md bundle/INSTALL.md
+          Copy-Item scripts/install_maafw.py bundle/
+          Copy-Item scripts/BUNDLE-INSTALL.md bundle/INSTALL.md
           Compress-Archive -Path bundle/* -DestinationPath "MaaFastcap-maafw-${{ inputs.maa_tag }}.zip" -Force
 
       - name: Upload artifact
@@ -86,6 +96,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
-          name: MaaFastcap v2.0.12 (${{ inputs.maa_tag }})
+          name: MaaFastcap v${{ steps.pkg.outputs.plugin_ver }} (${{ inputs.maa_tag }})
           generate_release_notes: false
           files: MaaFastcap-maafw-${{ inputs.maa_tag }}.zip

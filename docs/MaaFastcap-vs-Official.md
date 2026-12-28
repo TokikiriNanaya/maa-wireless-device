@@ -21,7 +21,7 @@
 ## 2. 我们比官方多做的关键设计
 
 ### 2.1 截图：keep-alive + 设备端降采样 + `imdecode`
-- 设备端直接输出 720p JPEG（约 680 KB/帧），比无损原始帧（数 MB）小一个量级；JPEG q85 有损，但实测模板匹配分数普遍 0.99+，OCR 正常。DroidCast 抓物理 SurfaceFlinger 帧，输出恒归一为 **1280×720 横屏 BGR**（满足 MAA 16:9 要求，不受 wm override 书写方向影响）。
+- 设备端直接输出 720p JPEG（约 680 KB/帧），比无损原始帧（数 MB）小一个量级；JPEG q85 有损，但实测模板匹配分数普遍 0.99+，OCR 正常。插件向 DroidCast 请求 720×1280（竖屏书写方向参数）JPEG，解码后恒归一为 **1280×720 横屏 BGR**（满足 MAA 16:9 要求；非 1280×720 横屏帧在 host 兜底缩放到 1280×720，竖屏帧直接拒绝并提示旋转）。
 - **keep-alive 长连接（v2.0.9）**：复用单 socket，省掉每帧 adb 新开 device stream 的 ~22 ms，截图 p50 从 105 ms 降到 84 ms。
 - **`cv::imdecode`（v2.0.10）**：用客户端自带 `opencv_world4_maa.dll` 直接解码出 BGR，替代旧 stb 解码 + 手写像素交换，解码开销降到 ~5 ms。到这一步截图已纯受 adb forward 吞吐（~11 MB/s）限制。
 
@@ -64,7 +64,7 @@
 - **MAA 侧 `asst.log`**：
   - 新版 MaaFw 模式：`MaaFwController::screencap_impl | leave, N ms`（空闲 GUI 预览间隔几秒抓一帧时数值偏高，以连续跑任务时段为准）。
   - 旧版模式：grep `screencap | leave`（务必带 `screencap` 前缀，避免混入其它组件的 `leave`）。
-  - `tools/diagnostics/` 下提供 `latency_stats.py`、`seg_latency.py`、`phase_split.py` 辅助统计。
+  - 用 `python tools/diagnostics/latency_stats.py` 统一统计（自动识别新旧两种控制器日志格式，支持 `--from/--to` 时间窗与 `--by-minute`；更多探针见 `tools/diagnostics/README.md`）。
 - **插件侧**：`E:\MAA\Arknights\maa_fastcap.log`，连接成功标志为 `connect OK, serial=... root=1 minitouch=1`。
 - **独立探针**：curl 直连本地 `tcp:53516` 测 DroidCast 时加 `--noproxy '*'`，防止系统代理造成空响应假象。
 

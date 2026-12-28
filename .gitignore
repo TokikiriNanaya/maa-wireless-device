@@ -19,6 +19,7 @@ Win32/
 
 # OpenCV headers fetched by scripts/install_opencv.ps1
 /externals/opencv/
+/externals/_exports_raw.txt
 
 # Logs and temporary diagnostic captures
 *.log

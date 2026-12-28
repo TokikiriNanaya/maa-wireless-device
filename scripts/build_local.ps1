@@ -1,6 +1,9 @@
 [CmdletBinding()]
 param(
-    [string]$Config = "Release"
+    [string]$Config = "Release",
+    # Optional MAA install dir: sync externals/opencv_world4_maa.dll from this client
+    # (useful when an official OTA updates the bundled OpenCV binary).
+    [string]$SyncOpenCVFrom = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -8,7 +11,16 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $buildDir = Join-Path $repoRoot 'build'
 
-# 1. Ensure OpenCV import lib is present (idempotent).
+# 0. Optionally sync the link-time OpenCV DLL from an installed MAA client.
+if ($SyncOpenCVFrom) {
+    $src = Join-Path $SyncOpenCVFrom 'opencv_world4_maa.dll'
+    if (-not (Test-Path $src)) { throw "Client OpenCV DLL not found: $src" }
+    Copy-Item $src (Join-Path $repoRoot 'externals\opencv_world4_maa.dll') -Force
+    Write-Host "Synced opencv_world4_maa.dll from $SyncOpenCVFrom"
+}
+
+# 1. Ensure matching OpenCV headers and import lib are present.
+& (Join-Path $PSScriptRoot 'install_opencv.ps1')
 & (Join-Path $PSScriptRoot 'build_import_lib.ps1')
 
 # 2. Locate CMake (fall back to Visual Studio's bundled CMake) and a VS generator.
@@ -21,7 +33,7 @@ $cmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
 $cmake = if ($cmakeCmd) { $cmakeCmd.Source } else { Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' }
 if (-not (Test-Path $cmake)) { throw "CMake not found in PATH or Visual Studio installation." }
 
-# 3. Configure + build (clear duplicate-case proxy vars: MSBuild rejects them).
+# 3. Configure + build. Clear proxy env vars (local proxy interferes with CMake/git).
 foreach ($p in 'https_proxy', 'http_proxy', 'HTTPS_PROXY', 'HTTP_PROXY') {
     [System.Environment]::SetEnvironmentVariable($p, $null)
 }
@@ -37,11 +49,11 @@ if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 }
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
-# 4. Stage artefacts into out/ (dual export binary staged under both names).
+# 4. Stage only the plugin binaries into out/ (DroidCast + minitouch are embedded;
+#    opencv_world4_maa.dll is supplied by the MAA client directory at runtime).
 $out = Join-Path $repoRoot 'out'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item (Join-Path $buildDir "$Config\MaaAdbControlUnit.dll") (Join-Path $out 'MaaAdbControlUnit.dll') -Force
 Copy-Item (Join-Path $buildDir "$Config\MaaLinuxControlUnit.dll") (Join-Path $out 'MaaLinuxControlUnit.dll') -Force
-Copy-Item (Join-Path $repoRoot 'externals\opencv_world4_maa.dll') (Join-Path $out 'opencv_world4_maa.dll') -Force
 
-Write-Host "Artefacts staged in $out"
+Write-Host "Plugin DLLs staged in $out"

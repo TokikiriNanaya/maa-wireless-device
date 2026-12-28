@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """One-command deploy / update / rollback for MAA >= v6.23.5 (MaaFw plugin mode).
 
-Usage:
-  python scripts/install_maafw.py --maa-dir E:\\MAA\\Arknights \
-      [--plugin path/to/MaaLinuxControlUnit.dll] [--gui path/to/patched/MAA.dll] \
-      [--dry-run] [--restore] [--no-restart]
+Works both from the repository and from an unzipped Release bundle (where
+install_maafw.py sits right next to MaaLinuxControlUnit.dll and MAA.dll).
+
+Examples:
+  python install_maafw.py --maa-dir E:\\MAA\\Arknights
+  python install_maafw.py --maa-dir E:\\MAA\\Arknights --plugin out/MaaLinuxControlUnit.dll
+  python install_maafw.py --maa-dir E:\\MAA\\Arknights --restore
 """
 import argparse
+import ctypes
 import os
 import re
 import shutil
@@ -16,6 +20,9 @@ import time
 PLUGIN_NAME = "MaaLinuxControlUnit.dll"
 GUI_NAME = "MAA.dll"
 GUI_OFFICIAL_BAK = "MAA.dll.official.bak"
+TOUCH_RE = re.compile(r'"TouchMode"\s*:\s*"([^"]*)"')
+# TouchMode values an official unpatched GUI knows; "MaaFw" only exists in patched GUI.
+OFFICIAL_TOUCH_MODES = {"MiniTouch", "MaaTouch", "Adb", "MumuExtras", "ModAvdExtras", "WsaExtras"}
 
 
 def find_maa_pid():
@@ -38,104 +45,167 @@ def stop_maa(dry_run):
     if not pids:
         return
     print(f"{'[dry-run] Would stop' if dry_run else 'Stopping'} MAA (PIDs: {pids})...")
-    if not dry_run:
-        for pid in pids:
-            try:
-                import ctypes
-                # WM_CLOSE for graceful shutdown so GUI saves config cleanly.
-                hwnd = ctypes.windll.user32.FindWindowW(None, None)
-                # Send WM_CLOSE to all top-level windows of this PID.
-                target = []
+    if dry_run:
+        return
+    user32 = ctypes.windll.user32
+    for pid in pids:
+        targets = []
 
-                @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-                def _cb(h, _):
-                    p = ctypes.c_ulong()
-                    ctypes.windll.user32.GetWindowThreadProcessId(h, ctypes.byref(p))
-                    if p.value == pid and ctypes.windll.user32.IsWindowVisible(h):
-                        target.append(h)
-                    return True
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        def _cb(h, _):
+            p = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+            if p.value == pid and user32.IsWindowVisible(h):
+                targets.append(h)
+            return True
 
-                ctypes.windll.user32.EnumWindows(_cb, 0)
-                for h in target:
-                    ctypes.windll.user32.PostMessageW(h, 0x0010, 0, 0)
-            except Exception:
-                pass
-        deadline = time.time() + 8
-        while time.time() < deadline and find_maa_pid():
-            time.sleep(0.5)
-        for pid in find_maa_pid():
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"], check=False)
-        time.sleep(1)
+        user32.EnumWindows(_cb, 0)
+        for h in targets:
+            user32.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE so GUI saves settings
+    deadline = time.time() + 8
+    while time.time() < deadline and find_maa_pid():
+        time.sleep(0.5)
+    for pid in find_maa_pid():
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], check=False)
+    time.sleep(1)
 
 
-def set_touch_mode(maa_dir, dry_run):
-    cfg = os.path.join(maa_dir, "config", "gui.new.json")
+def find_gui_config(maa_dir):
+    for name in ("gui.new.json", "gui.json"):
+        cfg = os.path.join(maa_dir, "config", name)
+        if os.path.exists(cfg):
+            with open(cfg, "r", encoding="utf-8") as f:
+                if TOUCH_RE.search(f.read()):
+                    return cfg
+    raise RuntimeError(f"Could not find a GUI config with 'TouchMode' under {os.path.join(maa_dir, 'config')}")
+
+
+def write_touch_mode(cfg, mode, dry_run, backup_once=False):
     with open(cfg, "r", encoding="utf-8") as f:
         text = f.read()
-    new_text, count = re.subn(r'"TouchMode"\s*:\s*"[^"]*"', '"TouchMode": "MaaFw"', text, count=1)
+    new_text, count = TOUCH_RE.subn(f'"TouchMode": "{mode}"', text, count=1)
     if count != 1:
         raise RuntimeError(f'Could not locate "TouchMode" in {cfg}')
     if not dry_run:
-        shutil.copyfile(cfg, cfg + ".maafw.bak")
+        bak = cfg + ".maafw.bak"
+        if backup_once and not os.path.exists(bak):
+            # Preserve the ORIGINAL pre-patch config once; repeated installs never
+            # overwrite it with an already-MaaFw config.
+            shutil.copyfile(cfg, bak)
         with open(cfg, "w", encoding="utf-8", newline="") as f:
             f.write(new_text)
-    print(f'Set TouchMode="MaaFw" in {cfg}')
+    print(f'Set TouchMode="{mode}" in {cfg}')
+
+
+def find_default_file(explicit, filename, extra_dirs):
+    if explicit:
+        return explicit, True
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    for d in extra_dirs + [script_dir]:
+        cand = os.path.join(d, filename)
+        if os.path.exists(cand):
+            return cand, False
+    return None, False
+
+
+def validate_binaries(plugin_path, gui_path):
+    with open(plugin_path, "rb") as f:
+        pb = f.read()
+    if b"MaaLinuxControlUnitCreate" not in pb:
+        raise SystemExit(f"{plugin_path} does not export MaaLinuxControlUnitCreate (wrong DLL?)")
+    if gui_path:
+        with open(gui_path, "rb") as f:
+            gb = f.read()
+        if b"Connection.TouchMode.MaaFw" not in gb:
+            raise SystemExit(
+                f"{gui_path} does NOT contain the MaaFw GUI patch (is it an official unpatched MAA.dll?). "
+                "Refusing to overwrite. Pass the patched MAA.dll from Release, or use --restore for official GUI."
+            )
 
 
 def main():
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ap = argparse.ArgumentParser(description=__doc__)
+    here = os.path.dirname(os.path.abspath(__file__))
+    out_dir = os.path.normpath(os.path.join(here, "..", "out")) if os.path.basename(here) == "scripts" else here
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--maa-dir", default=r"E:\MAA\Arknights")
-    ap.add_argument("--plugin", default=os.path.join(repo_root, "out", PLUGIN_NAME))
-    ap.add_argument("--gui", default=os.path.join(repo_root, "out", GUI_NAME))
+    ap.add_argument("--plugin", default=None, help=f"Path to {PLUGIN_NAME} (auto-found next to script or in out/)")
+    ap.add_argument("--gui", default=None, help=f"Path to patched {GUI_NAME} (auto-found; skipped if none found)")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--restore", action="store_true", help="Restore official MAA.dll from backup and exit")
+    ap.add_argument("--restore", action="store_true", help="Restore official MAA.dll and the pre-patch TouchMode")
     ap.add_argument("--no-restart", action="store_true")
     args = ap.parse_args()
 
     maa_dir = os.path.abspath(args.maa_dir)
     gui_target = os.path.join(maa_dir, GUI_NAME)
     gui_bak = os.path.join(maa_dir, GUI_OFFICIAL_BAK)
-    plugin_target = os.path.join(maa_dir, PLUGIN_NAME)
+
+    if not os.path.exists(os.path.join(maa_dir, "MAA.exe")):
+        raise SystemExit(f"Not an MAA install directory (MAA.exe missing): {maa_dir}")
 
     if args.restore:
         if not os.path.exists(gui_bak):
-            raise SystemExit(f"Backup not found: {gui_bak}")
+            raise SystemExit(f"Official GUI backup not found: {gui_bak}")
+        cfg = find_gui_config(maa_dir)
+        cfg_bak = cfg + ".maafw.bak"
+        prev_mode = None
+        if os.path.exists(cfg_bak):
+            m = TOUCH_RE.search(open(cfg_bak, encoding="utf-8").read())
+            if m:
+                prev_mode = m.group(1)
+
         stop_maa(args.dry_run)
         if not args.dry_run:
             shutil.copyfile(gui_bak, gui_target)
-            cfg = os.path.join(maa_dir, "config", "gui.new.json")
-            text = open(cfg, encoding="utf-8").read()
-            open(cfg, "w", encoding="utf-8", newline="").write(
-                re.sub(r'"TouchMode"\s*:\s*"[^"]*"', '"TouchMode": "MiniTouch"', text, count=1)
-            )
-        print("Restored official MAA.dll and reset TouchMode to MiniTouch.")
+        print(f"{'Would restore' if args.dry_run else 'Restored'} official MAA.dll from {gui_bak}")
+        if prev_mode and prev_mode not in OFFICIAL_TOUCH_MODES:
+            print(f"Pre-patch backup TouchMode '{prev_mode}' is not an official GUI value (backup polluted); "
+                  "falling back to MiniTouch.")
+            prev_mode = "MiniTouch"
+        if prev_mode:
+            write_touch_mode(cfg, prev_mode, args.dry_run)
+            if prev_mode == "MiniTouch":
+                print("Note: pre-patch TouchMode was MiniTouch. On SELinux Enforcing real phones official MiniTouch "
+                      "lacks /dev/input access; pick a working touch mode in GUI after starting.")
+        else:
+            print("Pre-patch config backup not found; TouchMode left unchanged (change it in GUI settings).")
+        if not args.no_restart and not args.dry_run:
+            subprocess.Popen([os.path.join(maa_dir, "MAA.exe")], cwd=maa_dir)
         return
 
-    if not os.path.exists(args.plugin):
-        raise SystemExit(f"Plugin DLL not found: {args.plugin} (run scripts/build_local.ps1 first)")
-    if not os.path.exists(args.gui):
-        raise SystemExit(f"Patched MAA.dll not found: {args.gui} (download from Release or build via CI)")
+    plugin_src, _ = find_default_file(args.plugin, PLUGIN_NAME, [out_dir])
+    gui_src, _ = find_default_file(args.gui, GUI_NAME, [out_dir])
+    if not plugin_src:
+        raise SystemExit(f"{PLUGIN_NAME} not found next to script or in {out_dir}; pass --plugin or run build_local.ps1")
+    if args.gui and not gui_src:
+        raise SystemExit(f"Patched MAA.dll not found: {args.gui}")
+
+    validate_binaries(plugin_src, gui_src)
 
     stop_maa(args.dry_run)
-
-    # Create official backup ONLY if missing — never overwrite an existing good backup
-    # with an already-patched MAA.dll.
-    if not os.path.exists(gui_bak) and not args.dry_run:
-        shutil.copyfile(gui_target, gui_bak)
-        print(f"Backed up official GUI -> {gui_bak}")
-
+    plugin_target = os.path.join(maa_dir, PLUGIN_NAME)
     if not args.dry_run:
-        shutil.copyfile(args.plugin, plugin_target)
-        shutil.copyfile(args.gui, gui_target)
-    verb = "Would deploy" if args.dry_run else "Deployed"
-    print(f"{verb} {PLUGIN_NAME} and patched {GUI_NAME} to {maa_dir}")
+        shutil.copyfile(plugin_src, plugin_target)
+    print(f"{'Would deploy' if args.dry_run else 'Deployed'} {PLUGIN_NAME} -> {plugin_target}")
 
-    set_touch_mode(maa_dir, args.dry_run)
+    if gui_src:
+        # Back up official GUI only once — never overwrite with an already-patched file.
+        if not os.path.exists(gui_bak):
+            if not args.dry_run:
+                shutil.copyfile(gui_target, gui_bak)
+            print(f"{'Would back up' if args.dry_run else 'Backed up'} official GUI -> {gui_bak}")
+        if not args.dry_run:
+            shutil.copyfile(gui_src, gui_target)
+        print(f"{'Would deploy' if args.dry_run else 'Deployed'} patched {GUI_NAME} -> {gui_target}")
+    else:
+        print("Patched MAA.dll not supplied/found: keeping current GUI file untouched (plugin-only update).")
+
+    cfg = find_gui_config(maa_dir)
+    write_touch_mode(cfg, "MaaFw", args.dry_run, backup_once=True)
 
     if not args.no_restart and not args.dry_run:
         subprocess.Popen([os.path.join(maa_dir, "MAA.exe")], cwd=maa_dir)
-        print("Started MAA. In Settings -> Connection verify touch mode is MaaFw, then Link Start.")
+        print("Started MAA. Touch mode is MaaFw; click Link Start if auto-connect is off.")
     print("Done.")
 
 

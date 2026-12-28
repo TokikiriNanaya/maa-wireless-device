@@ -31,6 +31,8 @@ def apply_block(root, rel, replacements):
 
 
 def main():
+    if len(sys.argv) != 2 or not os.path.isdir(sys.argv[1]):
+        raise SystemExit("Usage: python apply_gui_patch.py <path-to-MaaAssistantArknights-checkout>")
     root = sys.argv[1]
 
     apply_block(
@@ -42,6 +44,7 @@ def main():
                 "    WsaExtras = 6,\n\n"
                 "    /// <summary>\n"
                 "    /// MaaFw 通用控制单元插件模式（MaaFastcap 用于挂载无线真机 DroidCast 截图 + root minitouch 触控）。\n"
+                "    /// GUI-local value; Core receives the string \"MaaFw\" (Core TouchMode.MaaFw = 8).\n"
                 "    /// </summary>\n"
                 "    MaaFw = 7,\n}",
             )

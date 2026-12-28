@@ -196,6 +196,7 @@ constexpr int kRequestW = 720;  // URL parameter (portrait write)
 constexpr int kRequestH = 1280;
 constexpr int kOutW = 1280;     // landscape frame we hand to MAA
 constexpr int kOutH = 720;
+#define MAA_FASTCAP_VERSION "2.0.12"
 
 // Path where we stage DroidCast.apk on the device. Survives reconnects
 // until reboot.
@@ -1699,7 +1700,7 @@ private:
     // Read `adb shell wm size` and extract an "Override size: WxH" line. The
     // override sets the logical-natural display dimensions that MAA's docs
     // (device/android.html#更改分辨率) ask users to apply for non-16:9 phones.
-    // Returns true and populates m_override_w/h on success; rejects anything
+    // Returns true and populates m_override_w on success; rejects anything
     // whose aspect ratio isn't ~16:9 with the same tolerance as MAA's
     // ControlScaleProxy (|w/h - 16/9| > 1e-7).
     bool parse_wm_size_override()
@@ -1753,7 +1754,6 @@ private:
             diag("no Physical size in `wm size`; tap letterbox compensation disabled");
         }
         m_override_w = wide;
-        m_override_h = tall;
         diag("wm size override: " + std::to_string(w) + "x" + std::to_string(h) +
              " physical: " + std::to_string(m_phys_w) + "x" + std::to_string(m_phys_h));
         return true;
@@ -1772,14 +1772,10 @@ private:
     std::string m_serial;
     std::string m_uuid;
     bool m_connected = false;
-    // Logical-natural display size set by `adb shell wm size <W>x<H>` (e.g. 1080x1920).
-    // MAA's ControlScaleProxy rejects any screencap whose aspect ratio is not 16:9,
-    // and the official docs (device/android.html#更改分辨率) instruct users to override
-    // wm size for non-16:9 phones. DroidCast's MediaProjection captures the real display
-    // (physical, after SurfaceFlinger stretch), so we cache the override here at connect
-    // time and non-uniform-resize every frame back into that logical geometry.
+    // Landscape long side of the `adb shell wm size` 16:9 override (e.g. 1920).
+    // Used ONLY to compute the centered content window ratio (m_override_w /
+    // m_phys_w) for touch mapping in mt_xy(); screencap always outputs 1280x720.
     int m_override_w = 0;
-    int m_override_h = 0;
     // Physical panel size in landscape (wide, tall), parsed from the same
     // `wm size` output as the override (e.g. 2400x1080 panel with a 1920x1080
     // override). The minitouch raw space spans the FULL physical panel, so a
@@ -1879,7 +1875,7 @@ std::string extract_json_string(const std::string& js, const std::string& key, c
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.12";
+    return "MaaFastcap-" MAA_FASTCAP_VERSION;
 }
 
 // Exports for MAA v6.23.5+ MaaFwController plugin slot (this DLL is placed in
@@ -1888,7 +1884,7 @@ extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 // AsstSetConnectionExtras("MaaFw", ...).
 extern "C" __declspec(dllexport) const char* MaaLinuxControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.12-maafw";
+    return "MaaFastcap-" MAA_FASTCAP_VERSION "-maafw";
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaLinuxControlUnitCreate(

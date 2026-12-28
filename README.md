@@ -60,19 +60,19 @@ maa_fastcap/
 │   ├── MaaFastcap.cpp           ← 全部实现（ControllerUnit ABI、DroidCast、minitouch、双导出）
 │   └── resources.rc.in          ← 嵌入 DroidCast APK 与 minitouch 的 RCDATA 模板
 ├── externals/
-│   ├── opencv_world4_maa.dll    ← 链接用（import lib 由脚本生成，不提交 .lib）
-│   ├── DroidCast-debug-1.3.0.apk
-│   └── minitouch
+│   ├── opencv_world4_maa.dll    ← 与客户端一致的 OpenCV 4.12.0 精简版（仅链接用，运行时由 MAA 目录提供）
+│   ├── DroidCast-debug-1.3.0.apk← 内嵌进 DLL 的设备端截图服务
+│   └── minitouch                ← 内嵌进 DLL 的设备端触控二进制
 ├── scripts/
-│   ├── build_local.ps1          ← 本地一键编译并输出到 out/（自动定位 CMake 与 VS）
-│   ├── install_opencv.ps1       ← 拉取 OpenCV 头文件（首次构建前执行一次）
+│   ├── build_local.ps1          ← 本地一键编译（自动校验 OpenCV 头版本并生成 import lib），输出到 out/
+│   ├── install_opencv.ps1       ← 拉取与客户端一致的 OpenCV 4.12.0 头文件（版本不符自动重拉）
 │   ├── build_import_lib.ps1     ← 由 opencv_world4_maa.dll 生成 .lib
 │   ├── apply_gui_patch.py       ← 给官方 GUI 源码打 MaaFw 枚举与 extras 注入补丁
-│   ├── install_maafw.py         ← 新版（≥v6.23.5）一键安装/更新/回滚/重启脚本
+│   ├── install_maafw.py         ← 新版（≥v6.23.5）一键安装/更新/回滚/重启脚本（仓库与 zip 包通用）
+│   ├── BUNDLE-INSTALL.md        ← Release zip 内的独立安装说明
 │   └── legacy/                  ← 仅用于 ≤ v6.23.4 的旧版直换脚本
 ├── tools/
-│   ├── diagnostics/             ← Python 延迟/keep-alive/参数探针与图像对比小工具
-│   └── maa_watchdog/            ← 独立外部看门狗（零改动官方文件，自管进程/ADB/游戏重启）
+│   └── diagnostics/             ← 4 个标准库诊断小工具 + README（延迟统计 / DroidCast / keep-alive / PNG 对比）
 └── docs/
     ├── MaaFw-plugin-mode.md     ← 新版 MaaFw 插件模式原理与安装/更新说明
     └── MaaFastcap-vs-Official.md← 与官方方案对比、现行设计要点与源码函数速查
@@ -83,18 +83,27 @@ maa_fastcap/
 本地（需 Visual Studio 2022/2026 含 C++ 桌面工作负载 + Python）：
 
 ```powershell
-.\scripts\install_opencv.ps1     # 首次拉 OpenCV 头文件到 externals/opencv/
-.\scripts\build_local.ps1        # 自动找 CMake/VS，输出到 out/
+.\scripts\build_local.ps1
+# 若官方 OTA 更新了客户端的 opencv_world4_maa.dll，可加参数同步链接库并编译：
+# .\scripts\build_local.ps1 -SyncOpenCVFrom E:\MAA\Arknights
 ```
 
+`out/` 只生成两个插件 DLL（设备端二进制已内嵌，客户端运行目录已自带 `opencv_world4_maa.dll`）。
+
 云端（无需本地 C++ 环境）：
-- `build.yml`：push 到 `main` 自动构建，产出 `maa-fastcap-bundle`（含双文件名 DLL 与 opencv DLL）。
-- `build-gui-maafw.yml`：手动触发，输入官方 `maa_tag`（如 `v6.24.0-beta.1`），一次性构建**插件 DLL + 对应版本补丁 `MAA.dll`**（自动写入 `InformationalVersion` 对齐官方版本，避免版本不一致弹窗）并打包 zip。
+- `build.yml`：push 到 `main` 自动构建并做 Python 脚本语法检查，产出 `maa-fastcap-plugins`（只含两个插件 DLL）。
+- `build-gui-maafw.yml`：手动触发，输入官方 `maa_tag`（如 `v6.24.0-beta.1`），一次性构建**插件 DLL + 对应版本补丁 `MAA.dll`**（自动写入 `InformationalVersion` 对齐官方版本），并打包**自带 `install_maafw.py` 和独立 `INSTALL.md` 的可直接部署 zip**。
 
 ## 诊断
 
-- **插件日志**：安装目录下的 `maa_fastcap.log`（connect OK 行应含 `root=1 minitouch=1`；`serial=` 即当前连接地址）。
-- **延迟统计**：`tools/diagnostics/` 下 `latency_stats.py`、`seg_latency.py`、`phase_split.py` 等脚本可解析 `debug/asst.log`（新版模式对应日志行是 `asst::MaaFwController::screencap_impl | leave, N ms`；旧版是 `MaaFwAdbController::screencap | leave`）。
+- **插件日志**：安装目录下的 `maa_fastcap.log`（连接成功行含 `root=1 minitouch=1`，`serial=` 为当前连接地址；每 200 帧输出 `screencap phases` 分项统计）。
+- **延迟统计**：`python tools/diagnostics/latency_stats.py`（自动识别新版 `MaaFwController::screencap_impl` 与旧版 `MaaFwAdbController` 日志格式）。全部 4 个诊断工具用法见 [`tools/diagnostics/README.md`](tools/diagnostics/README.md)。
+
+## 分辨率日常维护
+
+本机当前要求 16:9 `wm size` override（插件连接时会校验）：
+- 设置：`adb -s <设备地址> shell wm size 1080x1920`
+- 还原物理分辨率：`adb -s <设备地址> shell wm size reset`（还原后插件将拒绝连接并提示重设）
 
 ## 第三方组件与许可证
 

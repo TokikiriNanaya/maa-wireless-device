@@ -57,9 +57,7 @@ set_target_properties(MaaFastcap PROPERTIES
 set(OPENCV_LIB     "${CMAKE_SOURCE_DIR}/externals/opencv_world4_maa.lib")
 set(OPENCV_INCLUDE "${CMAKE_SOURCE_DIR}/externals/opencv/include")
 
-if(EXISTS "${OPENCV_LIB}")
-    set(_OPENCV_DLL_DIR "${CMAKE_SOURCE_DIR}/externals")
-else()
+if(NOT EXISTS "${OPENCV_LIB}")
     message(FATAL_ERROR
         "opencv_world4_maa.lib not found at ${OPENCV_LIB}.\n"
         "  1) Copy opencv_world4_maa.dll from the MAA client root to externals/\n"
@@ -67,7 +65,7 @@ else()
 endif()
 
 if(EXISTS "${OPENCV_INCLUDE}/opencv2/core/mat.hpp")
-    target_include_directories(MaaFastcap PRIVATE
+    target_include_directories(MaaFastcap SYSTEM PRIVATE
         "${OPENCV_INCLUDE}"
     )
 else()
@@ -99,10 +97,9 @@ target_link_libraries(MaaFastcap PRIVATE
     Shell32.lib
 )
 
-# Embed the absolute path to opencv_world4_maa.dll in the generated DLL's
-# import search. This is purely a search hint — at runtime the DLL must live
-# somewhere on PATH or beside the output DLL (which the install script handles).
-target_link_directories(MaaFastcap PRIVATE "${_OPENCV_DLL_DIR}")
+# At runtime Windows loads opencv_world4_maa.dll by bare DLL name from the MAA
+# process directory (where the official client always ships it); no absolute
+# path or extra library search directory is needed.
 
 # Also stage the same binary as MaaLinuxControlUnit.dll for MAA v6.23.5+'s
 # MaaFwController (TouchMode="MaaFw", extras.control_unit="MaaLinuxControlUnit").
