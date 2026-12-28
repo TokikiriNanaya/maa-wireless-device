@@ -103,3 +103,12 @@ target_link_libraries(MaaFastcap PRIVATE
 # import search. This is purely a search hint — at runtime the DLL must live
 # somewhere on PATH or beside the output DLL (which the install script handles).
 target_link_directories(MaaFastcap PRIVATE "${_OPENCV_DLL_DIR}")
+
+# Also stage the same binary as MaaLinuxControlUnit.dll for MAA v6.23.5+'s
+# MaaFwController (TouchMode="MaaFw", extras.control_unit="MaaLinuxControlUnit").
+add_custom_command(TARGET MaaFastcap POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:MaaFastcap>"
+        "$<TARGET_FILE_DIR:MaaFastcap>/MaaLinuxControlUnit.dll"
+    VERBATIM
+)

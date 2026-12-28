@@ -58,12 +58,14 @@ jobs:
       - name: Stage artefacts
         run: |
           New-Item -ItemType Directory -Force -Path out
-          Copy-Item build/Release/MaaAdbControlUnit.dll out/
+          Copy-Item build/Release/MaaAdbControlUnit.dll    out/
+          Copy-Item build/Release/MaaLinuxControlUnit.dll  out/
           Copy-Item externals/opencv_world4_maa.dll   out/
           Copy-Item externals/DroidCast-debug-1.3.0.apk out/DroidCast-debug.apk
           Copy-Item externals/minitouch                out/minitouch-arm64-v8a
-          # Sanity-check the import was emitted.
+          # Sanity-check the imports were emitted.
           dumpbin /EXPORTS out/MaaAdbControlUnit.dll | Select-String "MaaAdbControlUnit"
+          dumpbin /EXPORTS out/MaaLinuxControlUnit.dll | Select-String "MaaLinuxControlUnit"
 
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
@@ -71,6 +73,7 @@ jobs:
           name: maa-fastcap-bundle
           path: |
             out/MaaAdbControlUnit.dll
+            out/MaaLinuxControlUnit.dll
             out/opencv_world4_maa.dll
             out/DroidCast-debug.apk
             out/minitouch-arm64-v8a

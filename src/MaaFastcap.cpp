@@ -383,7 +383,7 @@ bool send_all(SOCKET s, const char* data, size_t len)
 // ============================================================================
 // 4. The unit implementation.
 // ============================================================================
-class FastcapUnit final : public asst::MaaFwAdbControlUnitAPI
+class FastcapUnit : public asst::MaaFwAdbControlUnitAPI
 {
 public:
     FastcapUnit(std::string adb, std::string serial)
@@ -1829,6 +1829,47 @@ private:
     long long m_mt_wait_acc = 0;   // accumulated embedded waits (extra_sleep)
 };
 
+// Adapter for MAA v6.23.5+'s MaaFwController (TouchMode = "MaaFw"), which loads
+// this binary as "MaaLinuxControlUnit.dll" via extras.control_unit. Only the
+// keycode dialect differs: MaaLinuxControlUnit hardcodes Linux KEY_ESC = 1 in
+// press_esc(), whereas our click_key() runs Android `input keyevent`
+// (Android KEYCODE_ESCAPE = 111).
+class FastcapLinuxUnit final : public FastcapUnit
+{
+public:
+    using FastcapUnit::FastcapUnit;
+
+    bool click_key(int key) override
+    {
+        return FastcapUnit::click_key(key == 1 ? 111 : key);
+    }
+};
+
+// Minimal string-field lookup for the flat extras JSON passed to Create().
+// Handles escaped backslashes/quotes; returns fallback when absent.
+std::string extract_json_string(const std::string& js, const std::string& key, const std::string& fallback)
+{
+    std::string needle = "\"" + key + "\"";
+    size_t pos = js.find(needle);
+    if (pos == std::string::npos) return fallback;
+    pos = js.find(':', pos + needle.size());
+    if (pos == std::string::npos) return fallback;
+    pos = js.find('"', pos + 1);
+    if (pos == std::string::npos) return fallback;
+    std::string out;
+    for (size_t i = pos + 1; i < js.size(); ++i) {
+        char c = js[i];
+        if (c == '"') return out;
+        if (c == '\\' && i + 1 < js.size()) {
+            char next = js[++i];
+            out.push_back(next == 'n' ? '\n' : next);
+        } else {
+            out.push_back(c);
+        }
+    }
+    return fallback;
+}
+
 } // namespace (anonymous)
 
 // ============================================================================
@@ -1838,7 +1879,32 @@ private:
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-2.0.11";
+    return "MaaFastcap-2.0.12";
+}
+
+// Exports for MAA v6.23.5+ MaaFwController plugin slot (this DLL is placed in
+// the MAA root as MaaLinuxControlUnit.dll). extras JSON carries our own
+// "adb" and "address" keys supplied by the patched WPF GUI via
+// AsstSetConnectionExtras("MaaFw", ...).
+extern "C" __declspec(dllexport) const char* MaaLinuxControlUnitGetVersion()
+{
+    return "MaaFastcap-2.0.12-maafw";
+}
+
+extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaLinuxControlUnitCreate(
+    const char* extras_json)
+{
+    const std::string js = extras_json ? extras_json : "";
+    const std::string adb = extract_json_string(js, "adb", "adb");
+    std::string address = extract_json_string(js, "address", "");
+    if (address.empty()) address = extract_json_string(js, "serial", "");
+    return new FastcapLinuxUnit(adb, address);
+}
+
+extern "C" __declspec(dllexport) void MaaLinuxControlUnitDestroy(
+    asst::MaaFwControlUnitAPI* unit)
+{
+    delete unit;
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(

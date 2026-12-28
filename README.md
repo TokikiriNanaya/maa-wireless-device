@@ -159,6 +159,38 @@ Copy-Item 'E:\MAA\Arknights\opencv_world4_maa.dll' externals\
 
 ## 5. 部署到客户端
 
+> **版本分水岭（重要）**：MAA **v6.23.5**（2026-12-28 发布的 PR #19455）从官方包中移除了
+> `MaaAdbControlUnit.dll` 与 `MaaFwAdb` 触控模式，GUI 会把旧存档 `MaaFwAdb` 自动改写成
+> `MiniTouch`（官方 shell minitouch 无 root 在实机上会因 `/dev/input` Permission denied 失败）。
+> - **MAA ≥ v6.23.5（含 v6.24.0-beta）**：用下方的「5.-1 新模式：MaaFw 插件槽 + 微补丁 GUI」。
+> - **MAA ≤ v6.23.4**：沿用下文 5.0 的 `MaaAdbControlUnit.dll` 替换法。
+
+### 5.-1 新模式：MaaFw 插件槽 + 微补丁 GUI（MAA ≥ v6.23.5，v2.0.12 起）
+
+原理：官方保留的通用 `MaaFwController`（`TouchMode = "MaaFw"`）支持通过
+`extras.control_unit` 按名加载外部 ControlUnit DLL（接口 ABI 与 `MaaFwControlUnitAPI` 一致）。
+本仓库 v2.0.12 起同一 DLL 额外导出 `MaaLinuxControlUnitGetVersion/Create/Destroy`，
+以 `MaaLinuxControlUnit.dll` 文件名部署（避开 OTA 清理名单）；
+官方 WPF GUI 的 C# 枚举中已无 `MaaFw`，因此需要配套使用由
+`.github/workflows/build-gui-maafw.yml` 编译的**补丁版 `MAA.dll`**
+（仅给 GUI 枚举/下拉列表补回 `MaaFw` 项，并在连接前通过官方 `AsstSetConnectionExtras`
+把 `control_unit`/`adb`/`address` 传入 Core，`MaaCore.dll` 与资源文件完全不动）。
+
+前置条件与旧版相同（手机无线调试已连、`adb shell wm size 1080x1920` 已设置、Magisk root 可用）。
+
+安装（**先完全退出 MAA**）：
+1. 从本仓库 Release（`MaaFastcap v2.0.12 (...)`）下载 `MaaFastcap-maafw-<官方tag>.zip` 解压：
+   - `MaaLinuxControlUnit.dll` → 复制到 `E:\MAA\Arknights\`（与 `opencv_world4_maa.dll` 同目录）。
+   - `MAA.dll` → 先把安装目录原 `MAA.dll` 备份为 `MAA.dll.bak`，再复制覆盖。
+2. 启动 MAA → 设置 → 连接设置 → 触控模式选择 **`MaaFw（Fastcap 无线真机高速控制）`** → 连接。
+3. 后续若官方 OTA 更新了 GUI（`MAA.dll` 被官方版覆盖），触控模式会退回 MiniTouch；
+   在 MAA 关闭后用对应官方版本的补丁包重拷一次 `MAA.dll` 即可，`MaaLinuxControlUnit.dll` 不受影响。
+   新官方 tag 可在 Actions 手动运行 `build-gui-maafw` 指定 `maa_tag` 重出包。
+
+---
+
+以下 5.0 内容**仅适用于 MAA ≤ v6.23.4**。
+
 前置条件（一次）：
 1. 手机开无线调试（`adb pair`/`adb connect`），保持亮屏解锁。
 2. **设置逻辑分辨率**（MAA 官方文档同款）：`adb shell wm size 1080x1920`。
@@ -459,6 +491,8 @@ adb -s 192.168.123.201:41235 shell wm size reset
 | 1.6.3 | 滑动弃 motionevent 分步拖拽 → `input swipe` 系统插值（时长 ×10 同 AdbController）；横向翻页保留 0.8 收缩 + 独立 `input swipe` 刹车 | 消除分步卡顿/过慢；分队翻页落地正常 |
 | 1.6.4 | **对齐 minitouch 基准**：全链路 duration 原样下发（移除经典 ×10 与 0.8 收缩）；精确拖动恢复原始毫秒；防拖飞回归 minitouch 式 L 形刹车（仅横向翻页），翻页判定增加"起点在上部 3/4 区域"防误伤底部部署栏横拖 | 部署一次从 5.5~5.9 s 回到 ~1.3 s 正常节奏；部署成功率恢复 |
 | 2.0.0 | **DLL 内置 minitouch 后端**（官方同款 `-i` 交互管道，免 root）：connect 推送内嵌 minitouch → `adb shell <path> -i` 子进程（stdin 写命令、stdout 读 banner，无 forward/无 su/无 pkill）；click/swipe/多指全部走官方逐事件序列（down w50 / 每步 move w2 / up w50、三次样条插值、extra_swipe wait150+100px 刹车、extra_sleep 排空）；坐标按官方 `scale()` 公式含方向旋转；启动/握手失败闩锁防重试风暴、进程掉线自愈；`adb shell input` 降为 agent 启动失败兜底 | 根除 `input swipe` 结构性 fling：选人界面翻页落位精确、不再露半身（待真机复验）；agent 不可用时行为与 1.6.4 一致 |
+
+| 2.0.12 | **适配 MAA v6.23.5+ 新 `MaaFw` 插件槽**：同一 DLL 双导出（保留 `MaaAdbControlUnit*` 兼容旧版，新增 `MaaLinuxControlUnitGetVersion/Create/Destroy` 供新版 `MaaLinuxControlUnit.dll` 部署），`Create` 从 extras JSON 读取 `adb`/`address`，`press_esc` 的 Linux 键码 1 映射回 Android 111；`click/swipe/get_features` 原样沿用原实现（root minitouch + DroidCast 不变）。配套 `scripts/apply_gui_patch.py` + `build-gui-maafw.yml` 构建补丁版 GUI `MAA.dll` | 官方 v6.23.5 移除 `MaaAdbControlUnit.dll` 与 GUI 的 MaaFwAdb 项后仍可用原高速链路 |
 
 每版的详细动机、根因证据链与改动说明见
 `docs/MaaFastcap-vs-Official.md` 第 7 节。
