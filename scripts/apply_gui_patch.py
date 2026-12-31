@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Apply the minimal MaaWpfGui patch that exposes TouchMode "MaaFw" to MaaFastcap.
 
-Usage: python scripts/apply_gui_patch.py <path-to-MaaAssistantArknights-checkout>
+Usage: python scripts/apply_gui_patch.py <path-to-MaaAssistantArknights-checkout> [--control-unit NAME]
 
 Byte-level anchor replacement: preserves each file's BOM and CRLF/LF endings,
 and asserts every anchor occurs exactly once (fails loudly if upstream GUI
 refactors a target file).
 """
+import argparse
 import os
-import sys
 
 
 def apply_block(root, rel, replacements):
@@ -31,9 +31,16 @@ def apply_block(root, rel, replacements):
 
 
 def main():
-    if len(sys.argv) != 2 or not os.path.isdir(sys.argv[1]):
-        raise SystemExit("Usage: python apply_gui_patch.py <path-to-MaaAssistantArknights-checkout>")
-    root = sys.argv[1]
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("root", help="Path to MaaAssistantArknights checkout")
+    ap.add_argument("--control-unit", default="MaaLinuxControlUnit", help="Extras.control_unit library name")
+    args = ap.parse_args()
+    root = args.root
+    if not os.path.isdir(root):
+        raise SystemExit(f"Checkout directory not found: {root}")
+    cu = args.control_unit
+    if not cu.replace("_", "").isalnum():
+        raise SystemExit(f"Invalid control_unit library name: {cu}")
 
     apply_block(
         root,
@@ -85,7 +92,7 @@ def main():
                 "        if (SettingsViewModel.ConnectSettings.TouchMode == TouchMode.MaaFw)\n"
                 "        {\n"
                 "            var fastcapExtras = new JObject {\n"
-                '                ["control_unit"] = "MaaLinuxControlUnit",\n'
+                f'                ["control_unit"] = "{cu}",\n'
                 '                ["target_is_pc"] = false,\n'
                 '                ["screen_resolution"] = new JObject { ["width"] = 1280, ["height"] = 720 },\n'
                 '                ["adb"] = SettingsViewModel.ConnectSettings.AdbPath,\n'
