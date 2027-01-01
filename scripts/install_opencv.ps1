@@ -27,7 +27,7 @@ if (-not $Force -and (Test-Path $probe) -and (Test-Path $verHpp)) {
 }
 
 $zipUrl = "https://github.com/opencv/opencv/archive/refs/tags/$Version.zip"
-$work   = Join-Path ([System.IO.Path]::GetTempPath()) ("maa-fastcap-opencv-" + [guid]::NewGuid().ToString('N'))
+$work   = Join-Path ([System.IO.Path]::GetTempPath()) ("maa-wireless-device-opencv-" + [guid]::NewGuid().ToString('N'))
 $zip    = Join-Path $work "opencv-$Version.zip"
 
 New-Item -ItemType Directory -Force -Path $work | Out-Null

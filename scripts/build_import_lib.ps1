@@ -35,7 +35,7 @@ if (-not (Test-Path $dumpbin) -or -not (Test-Path $lib)) {
 }
 
 # Keep dumpbin scratch output outside the repo tree.
-$tmpRaw = Join-Path ([System.IO.Path]::GetTempPath()) ("maa-fastcap-exports-{0}.txt" -f [guid]::NewGuid().ToString('N'))
+$tmpRaw = Join-Path ([System.IO.Path]::GetTempPath()) ("maa-wireless-device-exports-{0}.txt" -f [guid]::NewGuid().ToString('N'))
 try {
     Write-Host "Exporting symbols from $DllPath..."
     & {

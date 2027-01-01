@@ -1,4 +1,4 @@
-// MaaFastcap.cpp -- low-latency ControllerUnit DLL for MAA
+// MaaWirelessDevice.cpp -- low-latency ControllerUnit DLL for MAA
 //
 // Replacement for MaaAdbControlUnit.dll that pulls JPEG frames from DroidCast
 // (HTTP server on the phone, reached through `adb forward tcp:53516 tcp:53516`)
@@ -154,7 +154,7 @@ constexpr int kOperBarTopY = 580;
 // over that pipe, which is the only way to get bit-identical fling behaviour
 // to the official binary.
 // ---------------------------------------------------------------------------
-constexpr auto kMinitouchRemotePath = "/data/local/tmp/maa-fastcap-minitouch";
+constexpr auto kMinitouchRemotePath = "/data/local/tmp/maa-wireless-device-minitouch";
 constexpr int kMinitouchHandshakeTimeoutMs = 5000;
 
 // Horizontal page-flip handling, mirroring MAA's minitouch extra_swipe
@@ -196,12 +196,12 @@ constexpr int kRequestW = 720;  // URL parameter (portrait write)
 constexpr int kRequestH = 1280;
 constexpr int kOutW = 1280;     // landscape frame we hand to MAA
 constexpr int kOutH = 720;
-#define MAA_FASTCAP_VERSION "2.0.12"
+#define MAA_WIRELESS_DEVICE_VERSION "2.0.12"
 
 // Path where we stage DroidCast.apk on the device. Survives reconnects
 // until reboot.
-constexpr auto kDroidCastApkRemote = "/data/local/tmp/MaaFastcap-DroidCast.apk";
-constexpr auto kDroidCastLogRemote = "/data/local/tmp/MaaFastcap-droidcast.log";
+constexpr auto kDroidCastApkRemote = "/data/local/tmp/MaaWirelessDevice-DroidCast.apk";
+constexpr auto kDroidCastLogRemote = "/data/local/tmp/MaaWirelessDevice-droidcast.log";
 
 // HMODULE of this DLL. FindResource must receive *our* module handle —
 // nullptr would look in the caller (MAA.exe), which never finds our RCDATA.
@@ -556,7 +556,7 @@ public:
     }
 
     // One HTTP/1.1 round-trip over a PERSISTENT connection; returns the JPEG
-    // body (empty on failure). Failures are logged so maa_fastcap.log
+    // body (empty on failure). Failures are logged so maa_wireless_device.log
     // explains WHY a screencap died (v1.5 silently returned false and left no
     // trace in the log).
     //
@@ -787,7 +787,7 @@ public:
     }
 
     // ---- screencap phase timing (diagnostic) -------------------------------
-    // Rolling samples of the two phases so maa_fastcap.log can answer
+    // Rolling samples of the two phases so maa_wireless_device.log can answer
     // "where did the frame time go" without a profiler: HTTP round trip
     // (connect/reuse + transfer + device encode) vs host decode.
     void diag_track_frame(size_t body_bytes)
@@ -1555,12 +1555,12 @@ private:
         // HMODULE (see self_module() above).
         HMODULE hSelf = self_module();
         if (!hSelf) {
-            OutputDebugStringA("[MaaFastcap] self_module() failed\n");
+            OutputDebugStringA("[MaaWirelessDevice] self_module() failed\n");
             return false;
         }
         HRSRC hr = FindResourceA(hSelf, MAKEINTRESOURCEA(resid), RT_RCDATA);
         if (!hr) {
-            OutputDebugStringA("[MaaFastcap] RCDATA resource not found\n");
+            OutputDebugStringA("[MaaWirelessDevice] RCDATA resource not found\n");
             return false;
         }
         HGLOBAL hg = LoadResource(hSelf, hr);
@@ -1621,9 +1621,9 @@ private:
 
     void diag(const std::string& msg)
     {
-        // Best-effort local log next to MAA.exe (maa_fastcap.log). Never fatal.
+        // Best-effort local log next to MAA.exe (maa_wireless_device.log). Never fatal.
         FILE* f = nullptr;
-        if (fopen_s(&f, "maa_fastcap.log", "a") == 0) {
+        if (fopen_s(&f, "maa_wireless_device.log", "a") == 0) {
             fprintf(f, "[%llu] %s\n", (unsigned long long)GetTickCount64(), msg.c_str());
             fclose(f);
         }
@@ -1797,7 +1797,7 @@ private:
     SOCKET m_cap_sock = INVALID_SOCKET;
     std::mutex m_cap_mu;
     // Screencap phase timing (diagnostic): last frame's phases + rolling
-    // window, summarised into maa_fastcap.log every 200 frames.
+    // window, summarised into maa_wireless_device.log every 200 frames.
     int m_last_http_ms = 0;
     int m_last_dec_ms = 0;
     std::vector<long long> m_diag_http, m_diag_dec, m_diag_bytes;
@@ -1875,16 +1875,16 @@ std::string extract_json_string(const std::string& js, const std::string& key, c
 // ============================================================================
 extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
 {
-    return "MaaFastcap-" MAA_FASTCAP_VERSION;
+    return "MaaWirelessDevice-" MAA_WIRELESS_DEVICE_VERSION;
 }
 
 // Exports for MaaFwController plugin slot. "MaaLinuxControlUnit" matches stock
-// MAA v6.23.5+ whitelist (renamed DLL in MAA root); "MaaFastcapPlugin" is for
+// MAA v6.23.5+ whitelist (renamed DLL in MAA root); "MaaWirelessDevice" is for
 // custom-unit directories / our maintenance branch where control_unit is a free
 // library stem. extras JSON carries "adb" and "address".
 extern "C" __declspec(dllexport) const char* MaaLinuxControlUnitGetVersion()
 {
-    return "MaaFastcap-" MAA_FASTCAP_VERSION "-maafw";
+    return "MaaWirelessDevice-" MAA_WIRELESS_DEVICE_VERSION "-maafw";
 }
 
 static asst::MaaFwControlUnitAPI* create_maafw_unit(const char* extras_json)
@@ -1909,19 +1909,19 @@ extern "C" __declspec(dllexport) void MaaLinuxControlUnitDestroy(
 }
 
 // Custom filename convention for auto-discovered plugins placed in control_units/
-// (MaaFastcapPlugin.dll exports MaaFastcapPluginCreate/GetVersion/Destroy).
-extern "C" __declspec(dllexport) const char* MaaFastcapPluginGetVersion()
+// (MaaWirelessDevice.dll exports MaaWirelessDeviceCreate/GetVersion/Destroy).
+extern "C" __declspec(dllexport) const char* MaaWirelessDeviceGetVersion()
 {
-    return "MaaFastcap-" MAA_FASTCAP_VERSION "-plugin";
+    return "MaaWirelessDevice-" MAA_WIRELESS_DEVICE_VERSION "-plugin";
 }
 
-extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaFastcapPluginCreate(
+extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaWirelessDeviceCreate(
     const char* extras_json)
 {
     return create_maafw_unit(extras_json);
 }
 
-extern "C" __declspec(dllexport) void MaaFastcapPluginDestroy(
+extern "C" __declspec(dllexport) void MaaWirelessDeviceDestroy(
     asst::MaaFwControlUnitAPI* unit)
 {
     delete unit;

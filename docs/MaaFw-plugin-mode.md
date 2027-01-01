@@ -1,6 +1,6 @@
 # MAA v6.23.5+ 插件模式（MaaFw）安装与原理
 
-适用场景：官方 MAA **≥ v6.23.5**（含 v6.24.0-beta 及后续版本）移除了 `MaaAdbControlUnit.dll` 与 `MaaFwAdb` 触控模式。本模式让 MaaFastcap 通过官方保留的 `MaaFw` 通用控制单元插件槽运行，截图与触控实现与旧版完全同源。
+适用场景：官方 MAA **≥ v6.23.5**（含 v6.24.0-beta 及后续版本）移除了 `MaaAdbControlUnit.dll` 与 `MaaFwAdb` 触控模式。本模式让 MaaWirelessDevice 通过官方保留的 `MaaFw` 通用控制单元插件槽运行，截图与触控实现与旧版完全同源。
 
 ## 为什么文件名带 Linux
 
@@ -18,7 +18,7 @@
 ## 一键安装 / 更新（推荐）
 
 ### 方式 A：使用 Release 包（无需本地 C++ 环境）
-从仓库 [Releases](https://github.com/TokikiriNanaya/maa-fastcap/releases) 下载与你当前官方版本 tag 匹配的 `MaaFastcap-maafw-<tag>.zip`（例如 MAA 为 `v6.24.0-beta.1` 就下对应它的包）。完整解压后，包内自带插件 DLL、补丁 `MAA.dll` 和部署脚本 `install_maafw.py`：
+从仓库 [Releases](https://github.com/TokikiriNanaya/maa-wireless-device/releases) 下载与你当前官方版本 tag 匹配的 `MaaWirelessDevice-maafw-<tag>.zip`（例如 MAA 为 `v6.24.0-beta.1` 就下对应它的包）。完整解压后，包内自带插件 DLL、补丁 `MAA.dll` 和部署脚本 `install_maafw.py`：
 
 ```powershell
 cd <解压目录>

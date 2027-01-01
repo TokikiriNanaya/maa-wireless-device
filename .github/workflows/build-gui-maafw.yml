@@ -23,7 +23,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: maa-fastcap-gui-build
+  group: maa-wireless-device-gui-build
   cancel-in-progress: true
 
 jobs:
@@ -34,7 +34,7 @@ jobs:
         shell: pwsh
 
     steps:
-      - name: Checkout maa-fastcap scripts
+      - name: Checkout maa-wireless-device scripts
         uses: actions/checkout@v4
 
       - name: Checkout official MAA at requested tag
@@ -76,7 +76,7 @@ jobs:
         run: |
           $bytes = [System.IO.File]::ReadAllBytes('build-plugin/Release/MaaLinuxControlUnit.dll')
           $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-          $m = [regex]::Match($ascii, 'MaaFastcap-(\d+\.\d+\.\d+)')
+          $m = [regex]::Match($ascii, 'MaaWirelessDevice-(\d+\.\d+\.\d+)')
           if (-not $m.Success) { throw "Could not read plugin version from built DLL" }
           $ver = $m.Groups[1].Value
           Write-Host "Plugin version: $ver"
@@ -87,13 +87,13 @@ jobs:
           Copy-Item gui-publish/MAA.dll bundle/
           Copy-Item scripts/install_maafw.py bundle/
           Copy-Item scripts/BUNDLE-INSTALL.md bundle/INSTALL.md
-          Compress-Archive -Path bundle/* -DestinationPath "MaaFastcap-maafw-${{ inputs.maa_tag }}.zip" -Force
+          Compress-Archive -Path bundle/* -DestinationPath "MaaWirelessDevice-maafw-${{ inputs.maa_tag }}.zip" -Force
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MaaFastcap-maafw-${{ inputs.maa_tag }}
-          path: MaaFastcap-maafw-${{ inputs.maa_tag }}.zip
+          name: MaaWirelessDevice-maafw-${{ inputs.maa_tag }}
+          path: MaaWirelessDevice-maafw-${{ inputs.maa_tag }}.zip
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -101,6 +101,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
-          name: MaaFastcap v${{ steps.pkg.outputs.plugin_ver }} (${{ inputs.maa_tag }})
+          name: MaaWirelessDevice v${{ steps.pkg.outputs.plugin_ver }} (${{ inputs.maa_tag }})
           generate_release_notes: false
-          files: MaaFastcap-maafw-${{ inputs.maa_tag }}.zip
+          files: MaaWirelessDevice-maafw-${{ inputs.maa_tag }}.zip

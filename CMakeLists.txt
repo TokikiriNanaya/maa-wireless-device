@@ -1,12 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
-project(MaaFastcap CXX)
+project(MaaWirelessDevice CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(NOT WIN32)
-    message(FATAL_ERROR "MaaFastcap is Windows-only (x64).")
+    message(FATAL_ERROR "MaaWirelessDevice is Windows-only (x64).")
 endif()
 
 if(NOT CMAKE_GENERATOR_PLATFORM STREQUAL "x64")
@@ -29,14 +29,14 @@ configure_file(
 )
 
 set(MAABASE_SOURCES
-    src/MaaFastcap.cpp
+    src/MaaWirelessDevice.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/resources.rc"
 )
 
-add_library(MaaFastcap SHARED ${MAABASE_SOURCES})
+add_library(MaaWirelessDevice SHARED ${MAABASE_SOURCES})
 
 # Strip the default "lib" prefix; the DLL must be named exactly MaaAdbControlUnit.dll.
-set_target_properties(MaaFastcap PROPERTIES
+set_target_properties(MaaWirelessDevice PROPERTIES
     OUTPUT_NAME "MaaAdbControlUnit"
     PREFIX ""
     DEBUG_POSTFIX ""
@@ -65,7 +65,7 @@ if(NOT EXISTS "${OPENCV_LIB}")
 endif()
 
 if(EXISTS "${OPENCV_INCLUDE}/opencv2/core/mat.hpp")
-    target_include_directories(MaaFastcap SYSTEM PRIVATE
+    target_include_directories(MaaWirelessDevice SYSTEM PRIVATE
         "${OPENCV_INCLUDE}"
     )
 else()
@@ -76,13 +76,13 @@ endif()
 
 # ---- Defines / flags ---------------------------------------------------------
 
-target_compile_definitions(MaaFastcap PRIVATE
+target_compile_definitions(MaaWirelessDevice PRIVATE
     NOMINMAX
     WIN32_LEAN_AND_MEAN
     _CRT_SECURE_NO_WARNINGS
 )
 
-target_compile_options(MaaFastcap PRIVATE
+target_compile_options(MaaWirelessDevice PRIVATE
     /W4
     /utf-8
     /permissive-
@@ -91,7 +91,7 @@ target_compile_options(MaaFastcap PRIVATE
 
 # ---- Link --------------------------------------------------------------------
 
-target_link_libraries(MaaFastcap PRIVATE
+target_link_libraries(MaaWirelessDevice PRIVATE
     "${OPENCV_LIB}"
     Ws2_32.lib
     Shell32.lib
@@ -103,13 +103,13 @@ target_link_libraries(MaaFastcap PRIVATE
 
 # Stage the same binary under its two MaaFwController deployment names:
 # - MaaLinuxControlUnit.dll: stock MAA v6.23.5+ whitelist name (root dir)
-# - MaaFastcapPlugin.dll:    own-name plugin for control_units/ auto-discovery
-add_custom_command(TARGET MaaFastcap POST_BUILD
+# - MaaWirelessDevice.dll:    own-name plugin for control_units/ auto-discovery
+add_custom_command(TARGET MaaWirelessDevice POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:MaaFastcap>"
-        "$<TARGET_FILE_DIR:MaaFastcap>/MaaLinuxControlUnit.dll"
+        "$<TARGET_FILE:MaaWirelessDevice>"
+        "$<TARGET_FILE_DIR:MaaWirelessDevice>/MaaLinuxControlUnit.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:MaaFastcap>"
-        "$<TARGET_FILE_DIR:MaaFastcap>/MaaFastcapPlugin.dll"
+        "$<TARGET_FILE:MaaWirelessDevice>"
+        "$<TARGET_FILE_DIR:MaaWirelessDevice>/MaaWirelessDevice.dll"
     VERBATIM
 )

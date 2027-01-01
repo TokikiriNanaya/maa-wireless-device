@@ -13,5 +13,5 @@
 
 - **新版（MAA ≥ v6.23.5，MaaFw 插件模式）**：`asst.log` 里的截图耗时行是 `MaaFwController::screencap_impl | leave, N ms`；GUI 空闲预览几秒抓一帧的冷帧延迟偏高，**连续跑任务时**才是有效吞吐口径。
 - **旧版（MAA ≤ v6.23.4）**：日志行是 `MaaFwAdbController::screencap | leave, N ms`；筛选时务必带上 `screencap` 字样，避免混入其他模块的 `leave, N ms`。
-- **插件内部分项**：安装目录下 `maa_fastcap.log` 每 200 帧输出一行 `screencap phases ... http p50=... dec p50=... bytes p50=...`（`dec` 受 Windows `GetTickCount64` 15.6ms 粒度量化影响，`0`/`16` 均代表毫秒级解码）。
+- **插件内部分项**：安装目录下 `maa_wireless_device.log` 每 200 帧输出一行 `screencap phases ... http p50=... dec p50=... bytes p50=...`（`dec` 受 Windows `GetTickCount64` 15.6ms 粒度量化影响，`0`/`16` 均代表毫秒级解码）。
 - **adb forward 直连探针**：若用 curl 手动请求 `http://127.0.0.1:53516/screenshot?...`，加 `--noproxy '*'` 避免系统代理干扰。

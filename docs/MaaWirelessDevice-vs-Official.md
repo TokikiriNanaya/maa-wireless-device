@@ -1,4 +1,4 @@
-# MaaFastcap 与官方方案对比
+# MaaWirelessDevice 与官方方案对比
 
 一句话概括：**在无线真机上，用“手机常驻服务按需出 JPEG + 长连接拉流”替代“每次 fork shell 跑 screencap”，用“root 启动的 minitouch 直发事件”替代“非 root shell 触控/慢速 input”，把截图中位延迟压到 ~78 ms，触控部署不拖飞。**
 
@@ -6,7 +6,7 @@
 
 ## 1. 与官方几条路线的对比
 
-| 维度 | 官方自研 `AdbController`（现行默认） | 旧 `MaaAdbControlUnit`（≤ v6.23.4 自带，现已删） | 官方新截图 **ARPS**（连接配置 ARPS） | **MaaFastcap（本插件）** |
+| 维度 | 官方自研 `AdbController`（现行默认） | 旧 `MaaAdbControlUnit`（≤ v6.23.4 自带，现已删） | 官方新截图 **ARPS**（连接配置 ARPS） | **MaaWirelessDevice（本插件）** |
 |---|---|---|---|---|
 | 接入方式 | MaaCore 内建类，不走外部 DLL | 外部 DLL（已被官方从包内移除） | `AdbController` 内建截图后端之一 | 外部 DLL：旧版直换 `MaaAdbControlUnit.dll`；新版挂 `MaaFw` 槽（`MaaLinuxControlUnit.dll`） |
 | 截图来源与压缩 | `screencap` 经 gzip / JPEG 编码 | MaaFramework ADB 控制单元（Encode/RawWithGzip 等） | 设备端常驻 `app_process` 抓屏，**lz4 无损压缩原始 RGBA** | 手机常驻 **DroidCast** 服务，**JPEG q85（有损）+ 设备端 720p 降采样** |
@@ -27,7 +27,7 @@
 
 ### 2.2 触控：root minitouch-only，绝不静默退回 `input`
 - **为什么必须 root**：本机 SELinux Enforcing 下 shell 用户跑官方 minitouch 会在 `/dev/input` 报 Permission denied；而且 `/dev/uinput` 设备的 trust 等级取决于创建进程 UID——shell 创建的是 untrusted，会被游戏 Unity 静默丢弃。
-- **启动方式**：`adb shell su -c "<远端路径> -i"`（`-c` 保证 stdio 正常贯通），远端路径固定为 `/data/local/tmp/maa-fastcap-minitouch`。
+- **启动方式**：`adb shell su -c "<远端路径> -i"`（`-c` 保证 stdio 正常贯通），远端路径固定为 `/data/local/tmp/maa-wireless-device-minitouch`。
 - **手势细节**：事件序列（down w50 / 插值 move w2 / up w50、`extra_sleep` 排空）对齐官方 `MinitouchController`；横向翻页追加 `wait(150)` + L 形低速刹车后抬手防 fling；部署出干员栏拖动减速收尾（`slope(2,0)` 等价曲线）。
 - **明确失败原则**：minitouch 起不来就报错返回 false，**绝不静默切到 `input tap`/`input swipe`**（`input` 仅保留给 `keyevent`/`text` 键盘输入）。
 
@@ -37,13 +37,13 @@
 - **方向读取 fallback（v2.0.2）**：MIUI 的 `dumpsys input` 没有 `SurfaceOrientation` 字段，改读 `mCurrentRotation` 等多级来源保证旋转映射正确。
 
 ### 2.4 自包含与自愈
-- DroidCast APK（远端 `/data/local/tmp/MaaFastcap-DroidCast.apk`）与 minitouch 二进制内嵌在 DLL 的 RCDATA 资源里（用 `self_module()` 定位本模块句柄，避免查错成 `MAA.exe` 的资源），自动推送、拉起、守护，不反复弹录屏授权。
+- DroidCast APK（远端 `/data/local/tmp/MaaWirelessDevice-DroidCast.apk`）与 minitouch 二进制内嵌在 DLL 的 RCDATA 资源里（用 `self_module()` 定位本模块句柄，避免查错成 `MAA.exe` 的资源），自动推送、拉起、守护，不反复弹录屏授权。
 - 无线掉线自动 `ensure_attached()` 预连接；截图通道坏死自动 `repair_channel()`（杀残留 → 重推 → 重建 forward，10 s 限流）。
 - `start_app` 先解析真实启动 Activity 再拉起，避免裸包名导致 `am start` 失败。
 - 连接前校验 16:9 `wm size` override（接受 1080x1920 / 1920x1080 两种书写），不符直接报错并写明修复命令。
 
 ### 2.5 常驻分项诊断
-每 200 帧往 `maa_fastcap.log` 写一行 `screencap phases`（滚动 512 样本，含 http / dec / bytes 的 p50/p90）。
+每 200 帧往 `maa_wireless_device.log` 写一行 `screencap phases`（滚动 512 样本，含 http / dec / bytes 的 p50/p90）。
 注意 `dec` 用 `GetTickCount64`（15.6 ms 粒度），读数为 `0` 或 `16` 只是量化刻度，代表实际解码大多在 ~10 ms 内，不要误读成解码固定花 16 ms。
 
 ## 3. 使用前提与已知限制
@@ -65,10 +65,10 @@
   - 新版 MaaFw 模式：`MaaFwController::screencap_impl | leave, N ms`（空闲 GUI 预览间隔几秒抓一帧时数值偏高，以连续跑任务时段为准）。
   - 旧版模式：grep `screencap | leave`（务必带 `screencap` 前缀，避免混入其它组件的 `leave`）。
   - 用 `python tools/diagnostics/latency_stats.py` 统一统计（自动识别新旧两种控制器日志格式，支持 `--from/--to` 时间窗与 `--by-minute`；更多探针见 `tools/diagnostics/README.md`）。
-- **插件侧**：`E:\MAA\Arknights\maa_fastcap.log`，连接成功标志为 `connect OK, serial=... root=1 minitouch=1`。
+- **插件侧**：`E:\MAA\Arknights\maa_wireless_device.log`，连接成功标志为 `connect OK, serial=... root=1 minitouch=1`。
 - **独立探针**：curl 直连本地 `tcp:53516` 测 DroidCast 时加 `--noproxy '*'`，防止系统代理造成空响应假象。
 
-## 附：当前源码函数速查（`src/MaaFastcap.cpp`）
+## 附：当前源码函数速查（`src/MaaWirelessDevice.cpp`）
 
 | 模块 | 函数 / 常量 |
 |---|---|

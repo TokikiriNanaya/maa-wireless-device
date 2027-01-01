@@ -27,17 +27,17 @@ Copy-Item $dll $target -Force
 $opencvDst = Join-Path $ClientDir 'opencv_world4_maa.dll'
 if (-not (Test-Path $opencvDst)) { Copy-Item $opencv $opencvDst -Force }
 
-# Version-tagged source copy used by fastcap-restore.ps1.
+# Version-tagged source copy used by restore.ps1.
 $bytes = [System.IO.File]::ReadAllBytes($dll)
 $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
 $ver = '0.0.0'
-if ($ascii -match 'MaaFastcap-([0-9]+\.[0-9]+\.[0-9]+)') { $ver = $Matches[1] }
+if ($ascii -match 'MaaWirelessDevice-([0-9]+\.[0-9]+\.[0-9]+)') { $ver = $Matches[1] }
 $tagged = Join-Path $ClientDir ("MaaAdbControlUnit.dll.fastcap-{0}" -f $ver)
 Copy-Item $dll $tagged -Force
 
-foreach ($name in 'fastcap-restore.ps1', 'fastcap-restore.bat') {
+foreach ($name in 'restore.ps1', 'fastcap-restore.bat') {
     Copy-Item (Join-Path $PSScriptRoot $name) (Join-Path $ClientDir $name) -Force
 }
 
-Write-Host "Installed MaaFastcap $ver. In MAA: Settings -> Touch mode -> MaaFwAdb."
+Write-Host "Installed MaaWirelessDevice $ver. In MAA: Settings -> Touch mode -> MaaFwAdb."
 Write-Host "After a MAA update overwrites the DLL, run fastcap-restore.bat in $ClientDir (with MAA closed)."

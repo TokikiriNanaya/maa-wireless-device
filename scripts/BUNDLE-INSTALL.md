@@ -1,7 +1,7 @@
-# MaaFastcap MaaFw 插件包安装说明（MAA ≥ v6.23.5）
+# MaaWirelessDevice MaaFw 插件包安装说明（MAA ≥ v6.23.5）
 
 本压缩包内包含：
-- `MaaLinuxControlUnit.dll`：MaaFastcap 插件本体（DroidCast 截图 + root minitouch 触控均已内嵌，无需另拷 OpenCV 或 APK）。
+- `MaaLinuxControlUnit.dll`：MaaWirelessDevice 插件本体（DroidCast 截图 + root minitouch 触控均已内嵌，无需另拷 OpenCV 或 APK）。
 - `MAA.dll`：对应官方版本的补丁版 GUI（版本号已对齐，避免出现 DEBUG_VERSION 弹窗）。
 - `install_maafw.py`：一键部署/回滚脚本（仅 Python 标准库）。
 

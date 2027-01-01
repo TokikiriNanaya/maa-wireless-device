@@ -1,4 +1,4 @@
-# Legacy restore helper for MAA <= v6.23.4 (restores a tagged MaaFastcap copy into
+# Legacy restore helper for MAA <= v6.23.4 (restores a tagged MaaWirelessDevice copy into
 # MaaAdbControlUnit.dll). Copied into the client root by legacy/install.ps1.
 [CmdletBinding()]
 param(
