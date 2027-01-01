@@ -1,7 +1,7 @@
 // MaaWirelessDevice.cpp -- low-latency ControllerUnit DLL for MAA
 //
-// Replacement for MaaAdbControlUnit.dll that pulls JPEG frames from DroidCast
-// (HTTP server on the phone, reached through `adb forward tcp:53516 tcp:53516`)
+// Plugin DLL (control_units/MaaWirelessDevice.dll) pulling JPEG frames from DroidCast
+// (HTTP server on the phone, reached through `adb forward tcp:53516 tcp:53516` → local tcp:53516)
 // and injects taps / swipes through an interactive minitouch agent
 // (`adb shell su -c <minitouch> -i` — the reference MAA touch pipeline,
 // spawned as root so its /dev/uinput device is trusted by the game).
@@ -1825,21 +1825,6 @@ private:
     long long m_mt_wait_acc = 0;   // accumulated embedded waits (extra_sleep)
 };
 
-// Adapter for MAA v6.23.5+'s MaaFwController (TouchMode = "MaaFw"). Stock Core
-// hardcodes Linux KEY_ESC = 1 when loading MaaLinuxControlUnit, whereas our
-// click_key() runs Android `input keyevent` (KEYCODE_ESCAPE = 111); map only 1
-// so other keycodes (including native 111 from patched Core) pass unchanged.
-class WirelessDeviceMaaFwUnit final : public WirelessDeviceUnit
-{
-public:
-    using WirelessDeviceUnit::WirelessDeviceUnit;
-
-    bool click_key(int key) override
-    {
-        return WirelessDeviceUnit::click_key(key == 1 ? 111 : key);
-    }
-};
-
 // Minimal string-field lookup for the flat extras JSON passed to Create().
 // Handles escaped backslashes/quotes; returns fallback when absent.
 std::string extract_json_string(const std::string& js, const std::string& key, const std::string& fallback)
@@ -1872,75 +1857,26 @@ std::string extract_json_string(const std::string& js, const std::string& key, c
 //    NOTE: must stay OUTSIDE the anonymous namespace — functions there get
 //    internal linkage and would not be visible to GetProcAddress.
 // ============================================================================
-extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
-{
-    return "MaaWirelessDevice-" MAA_WIRELESS_DEVICE_VERSION;
-}
-
-// Exports for MaaFwController plugin slot. "MaaLinuxControlUnit" matches stock
-// MAA v6.23.5+ whitelist (renamed DLL in MAA root); "MaaWirelessDevice" is for
-// custom-unit directories / our maintenance branch where control_unit is a free
-// library stem. extras JSON carries "adb" and "address".
-extern "C" __declspec(dllexport) const char* MaaLinuxControlUnitGetVersion()
-{
-    return "MaaWirelessDevice-" MAA_WIRELESS_DEVICE_VERSION "-maafw";
-}
-
-static asst::MaaFwControlUnitAPI* create_maafw_unit(const char* extras_json)
-{
-    const std::string js = extras_json ? extras_json : "";
-    const std::string adb = extract_json_string(js, "adb", "adb");
-    std::string address = extract_json_string(js, "address", "");
-    if (address.empty()) address = extract_json_string(js, "serial", "");
-    return new WirelessDeviceMaaFwUnit(adb, address);
-}
-
-extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaLinuxControlUnitCreate(
-    const char* extras_json)
-{
-    return create_maafw_unit(extras_json);
-}
-
-extern "C" __declspec(dllexport) void MaaLinuxControlUnitDestroy(
-    asst::MaaFwControlUnitAPI* unit)
-{
-    delete unit;
-}
-
-// Custom filename convention for auto-discovered plugins placed in control_units/
-// (MaaWirelessDevice.dll exports MaaWirelessDeviceCreate/GetVersion/Destroy).
+// Single plugin convention: placed as control_units/MaaWirelessDevice.dll and
+// loaded by MaaFwController via extras.control_unit = "MaaWirelessDevice".
+// extras JSON carries "adb" and "address" supplied by the GUI/frontend.
 extern "C" __declspec(dllexport) const char* MaaWirelessDeviceGetVersion()
 {
-    return "MaaWirelessDevice-" MAA_WIRELESS_DEVICE_VERSION "-plugin";
+    return "MaaWirelessDevice-" MAA_WIRELESS_DEVICE_VERSION;
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaWirelessDeviceCreate(
     const char* extras_json)
 {
-    return create_maafw_unit(extras_json);
+    const std::string js = extras_json ? extras_json : "";
+    const std::string adb = extract_json_string(js, "adb", "adb");
+    std::string address = extract_json_string(js, "address", "");
+    if (address.empty()) address = extract_json_string(js, "serial", "");
+    return new WirelessDeviceUnit(adb, address);
 }
 
 extern "C" __declspec(dllexport) void MaaWirelessDeviceDestroy(
     asst::MaaFwControlUnitAPI* unit)
-{
-    delete unit;
-}
-
-extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnitCreate(
-    const char* adb_path,
-    const char* address,
-    uint64_t /*screencap_method*/,
-    uint64_t /*input_method*/,
-    const char* /*config*/,
-    const char* /*agent_binary_dir*/)
-{
-    return new WirelessDeviceUnit(
-        adb_path ? std::string(adb_path) : std::string("adb"),
-        address  ? std::string(address)  : std::string());
-}
-
-extern "C" __declspec(dllexport) void MaaAdbControlUnitDestroy(
-    asst::MaaFwAdbControlUnitAPI* unit)
 {
     delete unit;
 }

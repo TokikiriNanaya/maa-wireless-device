@@ -63,12 +63,10 @@ if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 }
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
-# 4. Stage only the plugin binaries into out/ (DroidCast + minitouch are embedded;
+# 4. Stage only the plugin DLL into out/ (DroidCast + minitouch are embedded;
 #    opencv_world4_maa.dll is supplied by the MAA client directory at runtime).
 $out = Join-Path $repoRoot 'out'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-Copy-Item (Join-Path $buildDir "$Config\MaaAdbControlUnit.dll") (Join-Path $out 'MaaAdbControlUnit.dll') -Force
-Copy-Item (Join-Path $buildDir "$Config\MaaLinuxControlUnit.dll") (Join-Path $out 'MaaLinuxControlUnit.dll') -Force
 Copy-Item (Join-Path $buildDir "$Config\MaaWirelessDevice.dll") (Join-Path $out 'MaaWirelessDevice.dll') -Force
 
 Write-Host "Plugin DLLs staged in $out"

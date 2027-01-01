@@ -35,9 +35,7 @@ set(MAABASE_SOURCES
 
 add_library(MaaWirelessDevice SHARED ${MAABASE_SOURCES})
 
-# Strip the default "lib" prefix; the DLL must be named exactly MaaAdbControlUnit.dll.
 set_target_properties(MaaWirelessDevice PROPERTIES
-    OUTPUT_NAME "MaaAdbControlUnit"
     PREFIX ""
     DEBUG_POSTFIX ""
     RELEASE_POSTFIX ""
@@ -101,15 +99,3 @@ target_link_libraries(MaaWirelessDevice PRIVATE
 # process directory (where the official client always ships it); no absolute
 # path or extra library search directory is needed.
 
-# Stage the same binary under its two MaaFwController deployment names:
-# - MaaLinuxControlUnit.dll: stock MAA v6.23.5+ whitelist name (root dir)
-# - MaaWirelessDevice.dll:    own-name plugin for control_units/ auto-discovery
-add_custom_command(TARGET MaaWirelessDevice POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:MaaWirelessDevice>"
-        "$<TARGET_FILE_DIR:MaaWirelessDevice>/MaaLinuxControlUnit.dll"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:MaaWirelessDevice>"
-        "$<TARGET_FILE_DIR:MaaWirelessDevice>/MaaWirelessDevice.dll"
-    VERBATIM
-)

@@ -47,20 +47,13 @@ jobs:
       - name: Stage plugin DLLs and verify exports
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item build/Release/MaaAdbControlUnit.dll    out/
-          Copy-Item build/Release/MaaLinuxControlUnit.dll  out/
-          Copy-Item build/Release/MaaWirelessDevice.dll     out/
-          dumpbin /EXPORTS out/MaaAdbControlUnit.dll    | Select-String "MaaAdbControlUnit"
-          dumpbin /EXPORTS out/MaaLinuxControlUnit.dll  | Select-String "MaaLinuxControlUnit"
-          dumpbin /EXPORTS out/MaaWirelessDevice.dll     | Select-String "MaaWirelessDevice"
+          Copy-Item build/Release/MaaWirelessDevice.dll out/
+          dumpbin /EXPORTS out/MaaWirelessDevice.dll | Select-String "MaaWirelessDevice"
 
       - name: Upload plugin artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: maa-wireless-device-plugins
-          path: |
-            out/MaaAdbControlUnit.dll
-            out/MaaLinuxControlUnit.dll
-            out/MaaWirelessDevice.dll
+          name: maa-wireless-device-plugin
+          path: out/MaaWirelessDevice.dll
           if-no-files-found: error
           retention-days: 14
