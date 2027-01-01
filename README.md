@@ -16,21 +16,21 @@
 
 配套分支在官方 MAA 基础上加了两个不含插件私有代码的通用机制：
 - **Core**：`extras.control_unit` 不限白名单，按 `<库名>Create / GetVersion / Destroy` 加载库并原样透传 `extras`；
-- **GUI**：自动扫描 `<MAA安装目录>/control_units/*.dll` 并列入下拉列表。
+- **GUI**：自动扫描 `<MAA安装目录>` 根目录下的 `*.dll`（识别 `<文件名>Create/GetVersion/Destroy` 导出、排除官方自带控制单元库）并列入下拉列表；Core 用裸文件名 `LoadLibrary` 也从根目录加载。
 
 部署步骤：
 1. 从该 `feat/wireless-device-unit` 分支 CI（`ci-windows-wireless-device.yml`，在 Fork 上仅编 Windows x64）取完整包装到 `<MAA安装目录>`；覆盖已有官方安装时跳过 `config/`、`data/`、`cache/`、`achievement/`、`Res/`、`Python/` 等个人目录，并关闭「启动时检查更新 / 自动下载更新包」（防止官方 OTA 覆盖自定义 `MAA.dll`/`MaaCore.dll`）。
-2. 把本仓库编出的 **`MaaWirelessDevice.dll`** 安装进 `<MAA安装目录>/control_units/`：
+2. 把本仓库编出的 **`MaaWirelessDevice.dll`** 安装到 `<MAA安装目录>` 根目录（与 `MAA.exe` 同级）：
    ```powershell
    python scripts/install_plugin.py --maa-dir <MAA安装目录>              # 关闭 MAA、拷入 DLL、写配置并重启
    python scripts/install_plugin.py --maa-dir <MAA安装目录> --dry-run     # 只预演
    # 加 --no-restart 可装完不启动；不跑脚本也可手动拷入 DLL 后在 GUI 里选
    ```
-3. 启动后确认 **设置 → 连接设置**：触控模式为 **`MaaFw 插件模式（实验）`**，下方 **「自定义控制单元（实验）」** 下拉选中 `MaaWirelessDevice-... (MaaWirelessDevice.dll)`，填好无线地址点 **Link Start**。
+3. 启动后确认 **设置 → 连接设置**：触控模式为 **`MaaFw 插件模式（实验功能）`**，下方 **「自定义控制单元（实验）」** 下拉选中 `MaaWirelessDevice-... (MaaWirelessDevice.dll)`，填好无线地址点 **Link Start**。
 
-往 `control_units/` 放其它符合导出约定的 DLL，重启后列表自动多出对应项（同一时刻只用一个插件）。`control_units/` 不在官方 OTA 清单差集里，不会被清理。
+往安装根目录再放其它符合 `<文件名>Create/GetVersion/Destroy` 约定的 DLL（不要与官方文件名重名），重启后列表自动多出对应项（同一时刻只用一个插件）。这些自定义命名文件不在官方 OTA 清单差集里，不会被清理。
 
-升级：官方只改资源时直接同步 `resource/`；改 C++/C# 时在分支合并 `upstream/dev-v2` 后 push 触发 `ci-windows-wireless-device.yml` 重出完整包覆盖（保留个人目录）。插件自身升级只需退出 MAA 后替换 `control_units/MaaWirelessDevice.dll`（或重跑 `install_plugin.py`）。
+升级：官方只改资源时直接同步 `resource/`；改 C++/C# 时在分支合并 `upstream/dev-v2` 后 push 触发 `ci-windows-wireless-device.yml` 重出完整包覆盖（保留个人目录）。插件自身升级只需重跑 `install_plugin.py`（或手动替换根目录的 `MaaWirelessDevice.dll`）。
 
 ## 实现要点
 
@@ -49,7 +49,7 @@
 ```
 `build_local.ps1` 会自动拉取/校验 OpenCV 4.12.0 头、生成 import lib，并在移动仓库目录后自动丢弃过期 CMake 缓存。CI `build.yml` 在 push `main` 时构建并上传单文件 `MaaWirelessDevice.dll`。
 
-目录结构：`src/MaaWirelessDevice.cpp`（唯一实现与 `MaaWirelessDevice*` 导出）、`scripts/`（`build_local.ps1` 构建、`install_plugin.py` 安装到 `control_units/`、`install_opencv.ps1` 与 `build_import_lib.ps1`）、`tools/diagnostics/`（标准库 Python 工具）、`externals/`（内嵌 APK/minitouch 与链接用 `opencv_world4_maa.dll`）。
+目录结构：`src/MaaWirelessDevice.cpp`（唯一实现与 `MaaWirelessDevice*` 导出）、`scripts/`（`build_local.ps1` 构建、`install_plugin.py` 安装到 MAA 根目录、`install_opencv.ps1` 与 `build_import_lib.ps1`）、`tools/diagnostics/`（标准库 Python 工具）、`externals/`（内嵌 APK/minitouch 与链接用 `opencv_world4_maa.dll`）。
 
 ## 诊断
 

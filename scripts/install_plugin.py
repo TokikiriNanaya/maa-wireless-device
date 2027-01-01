@@ -1,11 +1,11 @@
-"""Install MaaWirelessDevice.dll into an MAA control_units directory.
+"""Install MaaWirelessDevice.dll into the MAA root folder (next to MAA.exe).
 
 Usage:
     python scripts/install_plugin.py --maa-dir <MAA install dir>
     python scripts/install_plugin.py --maa-dir <MAA install dir> --dry-run --no-restart
 
-Only for MAA built from the feat/wireless-device-unit branch (which loads
-control_units/*.dll by library stem and persists CustomControlUnit).
+For MAA built from the feat/wireless-device-unit branch: GUI scans root *.dll
+for matching exports and Core loads <stem>.dll from the application root.
 Uses Python standard library only.
 """
 import argparse
@@ -125,7 +125,7 @@ def main():
          if os.path.isfile(os.path.join(maa_dir, "config", n))),
         None,
     )
-    target_dll = os.path.join(maa_dir, "control_units", DLL_NAME)
+    target_dll = os.path.join(maa_dir, DLL_NAME)
     print(f"Plugin : {dll} ({len(data)} bytes) -> {target_dll}")
     print(f"Config : {cfg_path} -> TouchMode=MaaFw, CustomControlUnit={UNIT_STEM}")
     print(f"Restart: {not args.no_restart and not args.dry_run}")
@@ -133,8 +133,14 @@ def main():
         return
 
     stop_maa(False)
-    os.makedirs(os.path.join(maa_dir, "control_units"), exist_ok=True)
     shutil.copyfile(dll, target_dll)
+    # Clean up earlier subfolder placement if present.
+    old_sub = os.path.join(maa_dir, "control_units", DLL_NAME)
+    if os.path.isfile(old_sub):
+        os.remove(old_sub)
+        cu = os.path.dirname(old_sub)
+        if not os.listdir(cu):
+            os.rmdir(cu)
 
     if cfg_path:
         with open(cfg_path, encoding="utf-8") as fh:
