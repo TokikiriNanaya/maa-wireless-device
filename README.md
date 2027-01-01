@@ -16,13 +16,13 @@
 - **GUI**：自动扫描 `<MAA安装目录>/control_units/*.dll`，校验导出并调用 `GetVersion()` 获取显示名，在「连接设置」里列出可选插件。
 
 使用步骤：
-1. 从该 `feat/wireless-device-unit` 分支的 CI（`.github/workflows/ci-windows-maintenance.yml`，仅构建 Windows x64）获取完整包，解压安装到 `<MAA安装目录>`。
+1. 从该 `feat/wireless-device-unit` 分支的 CI（`.github/workflows/ci-windows-wireless-device.yml`，仅构建 Windows x64）获取完整包，解压安装到 `<MAA安装目录>`。
    - 若覆盖已有官方安装，请跳过 `config/`、`data/`、`cache/`、`achievement/`、`Res/`、`Python/` 等个人目录以保留配置与作业；并建议在设置中关闭「启动时检查更新 / 自动下载更新包」，避免官方 OTA 把自定义 `MAA.dll`/`MaaCore.dll` 覆盖回官方版。
 2. 把本仓库编译出的 **`MaaWirelessDevice.dll`** 放到 `<MAA安装目录>/control_units/`（更新 DLL 前需先完全退出 MAA）。
 3. 启动 MAA → **设置 → 连接设置 → 触控模式**：选 **`MaaFw 插件模式（实验）`**（选其它触控模式时插件下拉不会显示），下方独立一行 **「自定义控制单元（实验）」** 下拉会自动列出 `MaaWirelessDevice.dll`（显示为 `GetVersion()` 返回值 + 文件名），选中即自动保存。
 4. 填好无线 ADB 地址后点击 **Link Start**。往 `control_units/` 再放入其它符合上述导出约定的第三方 DLL，重启后列表会自动多出对应项；同一连接同一时刻只使用一个插件。
 
-> 升级 `feat/wireless-device-unit` 分支本身：官方只改游戏资源时无需重编，同步 `resource/` 即可；官方改 C++/C# 代码时，在本地合并 `upstream/dev-v2` 后 push 触发 `ci-windows-maintenance.yml`，按第 1 步重新覆盖完整包。
+> 升级 `feat/wireless-device-unit` 分支本身：官方只改游戏资源时无需重编，同步 `resource/` 即可；官方改 C++/C# 代码时，在本地合并 `upstream/dev-v2` 后 push 触发 `ci-windows-wireless-device.yml`，按第 1 步重新覆盖完整包。
 
 ## 方式二：官方原版 MAA 热补丁兼容部署（备用）
 
@@ -82,7 +82,7 @@ docs/                        MaaFw-plugin-mode.md（备用热补丁模式说明�
 云端工作流（本仓库 `.github/workflows/`）：
 - `build.yml`：push `main` 自动构建并检查 Python 语法，产出 `maa-wireless-device-plugins`（含全部三个 DLL 文件名）。
 - `build-gui-maafw.yml`（备用热补丁）：手动指定官方 `maa_tag`，编译**插件 DLL + 对应版本补丁 GUI `MAA.dll`**（写入 `InformationalVersion` 避免版本弹窗）并打自包含 zip。
-- 注意：编译完整 MAA 包的 `ci-windows-maintenance.yml` 在我们的 **MAA Fork 分支 `feat/wireless-device-unit`** 上，不在本仓库里。
+- 注意：编译完整 MAA 包的 `ci-windows-wireless-device.yml` 在我们的 **MAA Fork 分支 `feat/wireless-device-unit`** 上，不在本仓库里。
 
 ## 诊断
 
