@@ -15,11 +15,11 @@ if (-not (Test-Path (Join-Path $ClientDir 'MAA.exe'))) {
 $target = Join-Path $ClientDir 'MaaAdbControlUnit.dll'
 
 if (-not $SourceName) {
-    $cands = @(Get-ChildItem -Path $ClientDir -Filter 'MaaAdbControlUnit.dll.fastcap-*' -File -ErrorAction SilentlyContinue |
-        Sort-Object { [version]($_.Name -replace '^MaaAdbControlUnit\.dll\.fastcap-', '') })
+    $cands = @(Get-ChildItem -Path $ClientDir -Filter 'MaaAdbControlUnit.dll.plugin-*' -File -ErrorAction SilentlyContinue |
+        Sort-Object { [version]($_.Name -replace '^MaaAdbControlUnit\.dll\.plugin-', '') })
     if ($cands.Count -eq 0) {
-        Write-Host "[FAIL] No MaaAdbControlUnit.dll.fastcap-* copy found in $ClientDir." -ForegroundColor Red
-        Write-Host "       Copy out\MaaAdbControlUnit.dll from the repo into $ClientDir\MaaAdbControlUnit.dll.fastcap-<ver> first."
+        Write-Host "[FAIL] No MaaAdbControlUnit.dll.plugin-* copy found in $ClientDir." -ForegroundColor Red
+        Write-Host "       Copy out\MaaAdbControlUnit.dll from the repo into $ClientDir\MaaAdbControlUnit.dll.plugin-<ver> first."
         exit 1
     }
     $SourceName = $cands[-1].Name

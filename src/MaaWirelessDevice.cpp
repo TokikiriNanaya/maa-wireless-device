@@ -384,15 +384,15 @@ bool send_all(SOCKET s, const char* data, size_t len)
 // ============================================================================
 // 4. The unit implementation.
 // ============================================================================
-class FastcapUnit : public asst::MaaFwAdbControlUnitAPI
+class WirelessDeviceUnit : public asst::MaaFwAdbControlUnitAPI
 {
 public:
-    FastcapUnit(std::string adb, std::string serial)
+    WirelessDeviceUnit(std::string adb, std::string serial)
         : m_adb(std::move(adb)), m_serial(std::move(serial))
     {
     }
 
-    ~FastcapUnit() override { teardown(); }
+    ~WirelessDeviceUnit() override { teardown(); }
 
     // ---- lifecycle -------------------------------------------------------
 
@@ -440,7 +440,7 @@ public:
         // Use `adb get-serialno` if available, fall back to a stable hash.
         SpawnResult r;
         if (!adb_call({"get-serialno"}, r, 5000) || r.out.empty()) {
-            m_uuid = "fastcap-local";
+            m_uuid = "wireless-device-local";
         } else {
             // strip trailing whitespace
             while (!r.out.empty() && (r.out.back() == '\n' || r.out.back() == '\r' || r.out.back() == ' '))
@@ -1825,19 +1825,18 @@ private:
     long long m_mt_wait_acc = 0;   // accumulated embedded waits (extra_sleep)
 };
 
-// Adapter for MAA v6.23.5+'s MaaFwController (TouchMode = "MaaFw"), which loads
-// this binary as "MaaLinuxControlUnit.dll" via extras.control_unit. Only the
-// keycode dialect differs: MaaLinuxControlUnit hardcodes Linux KEY_ESC = 1 in
-// press_esc(), whereas our click_key() runs Android `input keyevent`
-// (Android KEYCODE_ESCAPE = 111).
-class FastcapLinuxUnit final : public FastcapUnit
+// Adapter for MAA v6.23.5+'s MaaFwController (TouchMode = "MaaFw"). Stock Core
+// hardcodes Linux KEY_ESC = 1 when loading MaaLinuxControlUnit, whereas our
+// click_key() runs Android `input keyevent` (KEYCODE_ESCAPE = 111); map only 1
+// so other keycodes (including native 111 from patched Core) pass unchanged.
+class WirelessDeviceMaaFwUnit final : public WirelessDeviceUnit
 {
 public:
-    using FastcapUnit::FastcapUnit;
+    using WirelessDeviceUnit::WirelessDeviceUnit;
 
     bool click_key(int key) override
     {
-        return FastcapUnit::click_key(key == 1 ? 111 : key);
+        return WirelessDeviceUnit::click_key(key == 1 ? 111 : key);
     }
 };
 
@@ -1893,7 +1892,7 @@ static asst::MaaFwControlUnitAPI* create_maafw_unit(const char* extras_json)
     const std::string adb = extract_json_string(js, "adb", "adb");
     std::string address = extract_json_string(js, "address", "");
     if (address.empty()) address = extract_json_string(js, "serial", "");
-    return new FastcapLinuxUnit(adb, address);
+    return new WirelessDeviceMaaFwUnit(adb, address);
 }
 
 extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaLinuxControlUnitCreate(
@@ -1935,7 +1934,7 @@ extern "C" __declspec(dllexport) asst::MaaFwAdbControlUnitAPI* MaaAdbControlUnit
     const char* /*config*/,
     const char* /*agent_binary_dir*/)
 {
-    return new FastcapUnit(
+    return new WirelessDeviceUnit(
         adb_path ? std::string(adb_path) : std::string("adb"),
         address  ? std::string(address)  : std::string());
 }

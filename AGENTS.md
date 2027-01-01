@@ -9,7 +9,7 @@
 - `scripts/`：构建、安装、升级与回滚脚本（以及给新版 GUI 打补丁的 `apply_gui_patch.py`）。
 - `scripts/legacy/`：仅用于 **MAA ≤ v6.23.4** 的旧版 `MaaAdbControlUnit.dll` 直换方案脚本；新逻辑不得再往里加。
 - `tools/diagnostics/`：测量与排障用的标准库 Python 小工具（控制在少量、无功能重叠、不写死设备 IP/端口；一次性实验脚本用完即删，历史进 git）。
-- `docs/`：架构对比、插件模式原理与安装说明。
+- **文档精简原则**：仓库只保留 `README.md`（面向使用者，含推荐方案、热补丁备用、构建与诊断）与 `AGENTS.md`（维护规范）。不单独建 `docs/` 或按脚本拆小 README；Release zip 里的 `INSTALL.md` 由 CI 工作流直接生成。
 - `externals/`：随 DLL 嵌入或链接的第三方二进制/依赖（DroidCast APK、minitouch、`opencv_world4_maa.dll`）。**废弃的第三方文件立即删除，不留占位；`opencv_world4_maa.dll` 与 `install_opencv.ps1` 默认头文件版本须保持一致（当前均为客户端 4.12.0 精简版）**。
 
 ## 代码整洁与行为铁律

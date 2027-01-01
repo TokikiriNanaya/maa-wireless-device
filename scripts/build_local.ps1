@@ -33,6 +33,20 @@ $cmakeCmd = Get-Command cmake -ErrorAction SilentlyContinue
 $cmake = if ($cmakeCmd) { $cmakeCmd.Source } else { Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' }
 if (-not (Test-Path $cmake)) { throw "CMake not found in PATH or Visual Studio installation." }
 
+# Drop stale CMake cache if the checkout directory was moved or renamed.
+$cacheFile = Join-Path $buildDir 'CMakeCache.txt'
+if (Test-Path $cacheFile) {
+    $m = Select-String -Path $cacheFile -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$' | Select-Object -First 1
+    if ($m -and $m.Matches.Count -gt 0) {
+        $cachedHome = $m.Matches[0].Groups[1].Value.Trim()
+        $curHome = (Resolve-Path $repoRoot).Path -replace '\\', '/'
+        $cachedNorm = $cachedHome -replace '\\', '/'
+        if ($cachedNorm -ne $curHome) {
+            [System.IO.File]::Delete($cacheFile)
+        }
+    }
+}
+
 # 3. Configure + build. Clear proxy env vars (local proxy interferes with CMake/git).
 foreach ($p in 'https_proxy', 'http_proxy', 'HTTPS_PROXY', 'HTTP_PROXY') {
     [System.Environment]::SetEnvironmentVariable($p, $null)

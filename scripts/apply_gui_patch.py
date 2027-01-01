@@ -91,25 +91,25 @@ def main():
                 "    private void ApplyConnectionExtras()\n    {\n"
                 "        if (SettingsViewModel.ConnectSettings.TouchMode == TouchMode.MaaFw)\n"
                 "        {\n"
-                "            var fastcapExtras = new JObject {\n"
+                "            var customExtras = new JObject {\n"
                 f'                ["control_unit"] = "{cu}",\n'
                 '                ["target_is_pc"] = false,\n'
                 '                ["screen_resolution"] = new JObject { ["width"] = 1280, ["height"] = 720 },\n'
                 '                ["adb"] = SettingsViewModel.ConnectSettings.AdbPath,\n'
                 '                ["address"] = SettingsViewModel.ConnectSettings.ConnectAddress,\n'
                 "            };\n"
-                '            AsstSetConnectionExtras("MaaFw", JsonConvert.SerializeObject(fastcapExtras));\n'
+                '            AsstSetConnectionExtras("MaaFw", JsonConvert.SerializeObject(customExtras));\n'
                 "        }\n",
             )
         ],
     )
 
     locale_strings = {
-        "zh-cn": "MaaFw（Fastcap 无线真机高速控制）",
-        "zh-tw": "MaaFw（Fastcap 無線實機高速控制）",
-        "en-us": "MaaFw (Fastcap Wireless Control)",
-        "ja-jp": "MaaFw (Fastcap 高速制御)",
-        "ko-kr": "MaaFw (Fastcap 고속 제어)",
+        "zh-cn": "MaaFw（MaaWirelessDevice 无线真机）",
+        "zh-tw": "MaaFw（MaaWirelessDevice 無線實機）",
+        "en-us": "MaaFw (MaaWirelessDevice)",
+        "ja-jp": "MaaFw (MaaWirelessDevice)",
+        "ko-kr": "MaaFw (MaaWirelessDevice)",
     }
     for lang, text in locale_strings.items():
         rel = f"src/MaaWpfGui/Res/Localizations/{lang}.xaml"

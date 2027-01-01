@@ -32,12 +32,12 @@ $bytes = [System.IO.File]::ReadAllBytes($dll)
 $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
 $ver = '0.0.0'
 if ($ascii -match 'MaaWirelessDevice-([0-9]+\.[0-9]+\.[0-9]+)') { $ver = $Matches[1] }
-$tagged = Join-Path $ClientDir ("MaaAdbControlUnit.dll.fastcap-{0}" -f $ver)
+$tagged = Join-Path $ClientDir ("MaaAdbControlUnit.dll.plugin-{0}" -f $ver)
 Copy-Item $dll $tagged -Force
 
-foreach ($name in 'restore.ps1', 'fastcap-restore.bat') {
+foreach ($name in 'restore.ps1', 'restore.bat') {
     Copy-Item (Join-Path $PSScriptRoot $name) (Join-Path $ClientDir $name) -Force
 }
 
 Write-Host "Installed MaaWirelessDevice $ver. In MAA: Settings -> Touch mode -> MaaFwAdb."
-Write-Host "After a MAA update overwrites the DLL, run fastcap-restore.bat in $ClientDir (with MAA closed)."
+Write-Host "After a MAA update overwrites the DLL, run restore.bat in $ClientDir (with MAA closed)."

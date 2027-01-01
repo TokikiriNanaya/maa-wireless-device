@@ -86,7 +86,17 @@ jobs:
           Copy-Item build-plugin/Release/MaaLinuxControlUnit.dll bundle/
           Copy-Item gui-publish/MAA.dll bundle/
           Copy-Item scripts/install_maafw.py bundle/
-          Copy-Item scripts/BUNDLE-INSTALL.md bundle/INSTALL.md
+          @'
+          # MaaWirelessDevice hot-patch bundle
+
+          1. Extract the whole zip into one folder (keep files together).
+          2. Install: `python install_maafw.py --maa-dir <MAA_INSTALL_DIR>`
+             Dry-run: add `--dry-run`. Roll back to official GUI: add `--restore`.
+          3. Restart MAA -> Settings -> Connection -> Touch mode -> pick `MaaFw` (with MaaWirelessDevice label) -> Link Start.
+
+          Notes: this bundle is for stock official MAA v6.23.5+ without the custom-unit Core branch.
+          Official updates overwrite the patched `MAA.dll`; rerun this workflow for the new official tag.
+          '@ | Set-Content -Path bundle/INSTALL.md -Encoding utf8
           Compress-Archive -Path bundle/* -DestinationPath "MaaWirelessDevice-maafw-${{ inputs.maa_tag }}.zip" -Force
 
       - name: Upload artifact
