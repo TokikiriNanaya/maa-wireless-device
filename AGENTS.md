@@ -4,7 +4,7 @@
 
 ## 仓库定位与目录职责
 
-单一仓库、单一实现（`src/MaaFastcap.cpp`），同一 DLL 导出三组符号（`MaaAdbControlUnit*`、`MaaLinuxControlUnit*`、`MaaFastcapPlugin*`），产物同名三份 DLL；当前主用「我们的 MAA Fork `maintenance` 分支 + `control_units/MaaFastcapPlugin.dll` 自动发现」，另两种文件名为回退热补丁/旧直换方案保留：
+单一仓库、单一实现（`src/MaaFastcap.cpp`），同一 DLL 导出三组符号（`MaaAdbControlUnit*`、`MaaLinuxControlUnit*`、`MaaFastcapPlugin*`），产物同名三份 DLL；当前主用「我们的 MAA Fork `feat/maafw-control-unit-plugin` 分支 + `control_units/MaaFastcapPlugin.dll` 自动发现」，另两种文件名为回退热补丁/旧直换方案保留：
 
 - `scripts/`：构建、安装、升级与回滚脚本（以及给新版 GUI 打补丁的 `apply_gui_patch.py`）。
 - `scripts/legacy/`：仅用于 **MAA ≤ v6.23.4** 的旧版 `MaaAdbControlUnit.dll` 直换方案脚本；新逻辑不得再往里加。
