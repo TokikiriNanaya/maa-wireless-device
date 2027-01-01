@@ -55,5 +55,6 @@ $out = Join-Path $repoRoot 'out'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item (Join-Path $buildDir "$Config\MaaAdbControlUnit.dll") (Join-Path $out 'MaaAdbControlUnit.dll') -Force
 Copy-Item (Join-Path $buildDir "$Config\MaaLinuxControlUnit.dll") (Join-Path $out 'MaaLinuxControlUnit.dll') -Force
+Copy-Item (Join-Path $buildDir "$Config\MaaFastcapPlugin.dll") (Join-Path $out 'MaaFastcapPlugin.dll') -Force
 
 Write-Host "Plugin DLLs staged in $out"

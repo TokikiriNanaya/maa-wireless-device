@@ -1878,17 +1878,16 @@ extern "C" __declspec(dllexport) const char* MaaAdbControlUnitGetVersion()
     return "MaaFastcap-" MAA_FASTCAP_VERSION;
 }
 
-// Exports for MAA v6.23.5+ MaaFwController plugin slot (this DLL is placed in
-// the MAA root as MaaLinuxControlUnit.dll). extras JSON carries our own
-// "adb" and "address" keys supplied by the patched WPF GUI via
-// AsstSetConnectionExtras("MaaFw", ...).
+// Exports for MaaFwController plugin slot. "MaaLinuxControlUnit" matches stock
+// MAA v6.23.5+ whitelist (renamed DLL in MAA root); "MaaFastcapPlugin" is for
+// custom-unit directories / our maintenance branch where control_unit is a free
+// library stem. extras JSON carries "adb" and "address".
 extern "C" __declspec(dllexport) const char* MaaLinuxControlUnitGetVersion()
 {
     return "MaaFastcap-" MAA_FASTCAP_VERSION "-maafw";
 }
 
-extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaLinuxControlUnitCreate(
-    const char* extras_json)
+static asst::MaaFwControlUnitAPI* create_maafw_unit(const char* extras_json)
 {
     const std::string js = extras_json ? extras_json : "";
     const std::string adb = extract_json_string(js, "adb", "adb");
@@ -1897,7 +1896,32 @@ extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaLinuxControlUnitC
     return new FastcapLinuxUnit(adb, address);
 }
 
+extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaLinuxControlUnitCreate(
+    const char* extras_json)
+{
+    return create_maafw_unit(extras_json);
+}
+
 extern "C" __declspec(dllexport) void MaaLinuxControlUnitDestroy(
+    asst::MaaFwControlUnitAPI* unit)
+{
+    delete unit;
+}
+
+// Custom filename convention for auto-discovered plugins placed in control_units/
+// (MaaFastcapPlugin.dll exports MaaFastcapPluginCreate/GetVersion/Destroy).
+extern "C" __declspec(dllexport) const char* MaaFastcapPluginGetVersion()
+{
+    return "MaaFastcap-" MAA_FASTCAP_VERSION "-plugin";
+}
+
+extern "C" __declspec(dllexport) asst::MaaFwControlUnitAPI* MaaFastcapPluginCreate(
+    const char* extras_json)
+{
+    return create_maafw_unit(extras_json);
+}
+
+extern "C" __declspec(dllexport) void MaaFastcapPluginDestroy(
     asst::MaaFwControlUnitAPI* unit)
 {
     delete unit;

@@ -47,10 +47,12 @@ jobs:
       - name: Stage plugin DLLs and verify exports
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Copy-Item build/Release/MaaAdbControlUnit.dll   out/
-          Copy-Item build/Release/MaaLinuxControlUnit.dll out/
-          dumpbin /EXPORTS out/MaaAdbControlUnit.dll | Select-String "MaaAdbControlUnit"
-          dumpbin /EXPORTS out/MaaLinuxControlUnit.dll | Select-String "MaaLinuxControlUnit"
+          Copy-Item build/Release/MaaAdbControlUnit.dll    out/
+          Copy-Item build/Release/MaaLinuxControlUnit.dll  out/
+          Copy-Item build/Release/MaaFastcapPlugin.dll     out/
+          dumpbin /EXPORTS out/MaaAdbControlUnit.dll    | Select-String "MaaAdbControlUnit"
+          dumpbin /EXPORTS out/MaaLinuxControlUnit.dll  | Select-String "MaaLinuxControlUnit"
+          dumpbin /EXPORTS out/MaaFastcapPlugin.dll     | Select-String "MaaFastcapPlugin"
 
       - name: Upload plugin artefacts
         uses: actions/upload-artifact@v4
@@ -59,5 +61,6 @@ jobs:
           path: |
             out/MaaAdbControlUnit.dll
             out/MaaLinuxControlUnit.dll
+            out/MaaFastcapPlugin.dll
           if-no-files-found: error
           retention-days: 14

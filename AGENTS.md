@@ -4,7 +4,7 @@
 
 ## 仓库定位与目录职责
 
-单一仓库、单一实现（`src/MaaFastcap.cpp`），通过双导出同时支持两种官方版本：
+单一仓库、单一实现（`src/MaaFastcap.cpp`），同一 DLL 导出三组符号（`MaaAdbControlUnit*`、`MaaLinuxControlUnit*`、`MaaFastcapPlugin*`），产物同名三份 DLL；当前主用「我们的 MAA Fork `maintenance` 分支 + `control_units/MaaFastcapPlugin.dll` 自动发现」，另两种文件名为回退热补丁/旧直换方案保留：
 
 - `scripts/`：构建、安装、升级与回滚脚本（以及给新版 GUI 打补丁的 `apply_gui_patch.py`）。
 - `scripts/legacy/`：仅用于 **MAA ≤ v6.23.4** 的旧版 `MaaAdbControlUnit.dll` 直换方案脚本；新逻辑不得再往里加。
@@ -17,7 +17,7 @@
 1. **拒绝死代码与僵尸接口**：弃用的函数、宏、依赖、测试脚手架在当次提交里删干净；需要历史时查 git，不留在工作树里“备用”。
 2. **禁止静默降级兜底（尤其触控）**：触控只允许走 root 启动的 minitouch（trusted uinput）；minitouch 不可用就让 `connect`/`swipe` 明确失败返回，绝不允许悄悄退回 `input tap`/`input swipe`（fling 语义会掩盖真实问题）。
 3. **坐标映射一致性**：改动坐标映射必须同时核对官方 `MinitouchController` / `Minitoucher::scale()` 与本机 `wm size` letterbox 补偿（`mt_xy`），并做同页同点 A/B 验证。
-4. **提交前验证构建**：改 C++ 必须本地 `scripts/build_local.ps1` 编译通过，并确认 `out/` 下同时生成 `MaaAdbControlUnit.dll` 和 `MaaLinuxControlUnit.dll`。
+4. **提交前验证构建**：改 C++ 必须本地 `scripts/build_local.ps1` 编译通过，并确认 `out/` 下生成 `MaaAdbControlUnit.dll`、`MaaLinuxControlUnit.dll`、`MaaFastcapPlugin.dll` 三个同名文件。
 
 ## 代码风格（对齐 MAA 官方 `AGENTS.md`）
 

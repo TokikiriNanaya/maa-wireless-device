@@ -101,11 +101,15 @@ target_link_libraries(MaaFastcap PRIVATE
 # process directory (where the official client always ships it); no absolute
 # path or extra library search directory is needed.
 
-# Also stage the same binary as MaaLinuxControlUnit.dll for MAA v6.23.5+'s
-# MaaFwController (TouchMode="MaaFw", extras.control_unit="MaaLinuxControlUnit").
+# Stage the same binary under its two MaaFwController deployment names:
+# - MaaLinuxControlUnit.dll: stock MAA v6.23.5+ whitelist name (root dir)
+# - MaaFastcapPlugin.dll:    own-name plugin for control_units/ auto-discovery
 add_custom_command(TARGET MaaFastcap POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:MaaFastcap>"
         "$<TARGET_FILE_DIR:MaaFastcap>/MaaLinuxControlUnit.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:MaaFastcap>"
+        "$<TARGET_FILE_DIR:MaaFastcap>/MaaFastcapPlugin.dll"
     VERBATIM
 )
