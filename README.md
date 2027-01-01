@@ -6,7 +6,7 @@
 - **触控**：root（`su -c`）启动 minitouch，trusted uinput + 官方同款事件序列 + 防拖飞 L 刹车；**严禁静默降级到 `input`**。
 - **自包含**：DroidCast APK 与 minitouch 以 RCDATA 内嵌在 DLL 里，拷一个 DLL 即可自举运行。
 
-本插件以自用维护为主，不将私有实现合入 MAA 官方仓库；源码级加载入口维护在公开 Fork 分支 `TokikiriNanaya/MaaAssistantArknights` 的 **`maintenance`** 分支上。
+本插件独立维护，不计划将私有实现合入 MAA 官方仓库；源码级加载入口维护在公开 Fork 分支 `TokikiriNanaya/MaaAssistantArknights` 的 **`maintenance`** 分支上。
 
 ## 方式一：配合 `maintenance` 分支使用 `control_units/` 插件目录（推荐）
 
