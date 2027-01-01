@@ -6,39 +6,32 @@
 - **触控**：root（`su -c`）启动 minitouch，trusted uinput + 官方同款事件序列 + 防拖飞 L 刹车；**严禁静默降级到 `input`**。
 - **自包含**：DroidCast APK 与 minitouch 以 RCDATA 内嵌在 DLL 里，拷一个 DLL 即可自举运行。
 
-本插件由自己维护自用，不把私有实现合入 MAA 官方仓库；源码级入口开放在我们自维护的 MAA Fork 分支上（见下文部署方式）。
+本插件以自用维护为主，不将私有实现合入 MAA 官方仓库；源码级加载入口维护在公开 Fork 分支 `TokikiriNanaya/MaaAssistantArknights` 的 **`maintenance`** 分支上。
 
-## 当前自用部署方式（唯一在用的一套）
+## 方式一：配合 `maintenance` 分支使用 `control_units/` 插件目录（推荐）
 
-运行环境只有一份源码、一份安装：
+本分支在官方 MAA 基础上带有两项通用改动（不含任何 MaaFastcap 私有实现）：
 
-| 角色 | 位置 | 说明 |
-|---|---|---|
-| 维护版源码 | `D:\WorkSpace\MaaAssistantArknights`（分支 `maintenance`） | 你的 GitHub Fork `TokikiriNanaya/MaaAssistantArknights` 的 `maintenance` 分支（`origin` = Fork，`upstream` = 官方）。包含 **Core 插件化**（放开 `extras.control_unit` 白名单，按 `<库名>Create/GetVersion/Destroy` 加载）和 **GUI 自动发现**（扫描 `control_units/*.dll` 并加入下拉列表） |
-| 运行客户端 | `E:\MAA\Arknights` | 由上述分支 CI 编出的完整 Windows 包原位安装（个人配置/作业保留）；**应用内官方 OTA 保持关闭**，避免覆盖我们自己的 `MAA.dll`/`MaaCore.dll` |
+- **Core**：放开 `MaaFw` 的 `extras.control_unit` 白名单，允许加载任意符合 `<库名>Create/GetVersion/Destroy` 约定的控制单元库，`extras` 原样透传；
+- **GUI**：自动扫描 `<MAA安装目录>/control_units/*.dll`，校验导出并调用 `GetVersion()` 获取显示名，在「连接设置」里列出可选插件。
 
-使用流程：
-1. 把本仓库编译出的 **`MaaFastcapPlugin.dll`** 放到 `E:\MAA\Arknights\control_units\`（该目录不受官方 OTA 清单差集清理影响；更新 DLL 前需先关闭 MAA 释放文件锁）。
-2. 打开 MAA → **设置 → 连接设置 → 触控模式**：选 **`MaaFw 插件模式（实验）`**（选其他触控模式时插件下拉不会显示），下方独立一行 **「自定义控制单元（实验）」** 下拉会自动列出 `MaaFastcapPlugin.dll` 自报的名字（`GetVersion()` 返回字符串 + 文件名），选中即自动持久化。
-3. 点 **Link Start** 连接无线地址即可。列表名称来自每个插件自己的 `GetVersion()`；往 `control_units\` 再放入其它符合 `<文件名>Create/GetVersion/Destroy` 约定的 DLL，重启后列表会自动多出对应项（同一时刻一个连接只用一个插件，切换需重连/重启）。
+使用步骤：
+1. 从该 `maintenance` 分支的 CI（`.github/workflows/ci-windows-maintenance.yml`，仅构建 Windows x64）获取完整包，解压安装到 `<MAA安装目录>`。
+   - 若覆盖已有官方安装，请跳过 `config/`、`data/`、`cache/`、`achievement/`、`Res/`、`Python/` 等个人目录以保留配置与作业；并建议在设置中关闭「启动时检查更新 / 自动下载更新包」，避免官方 OTA 把自定义 `MAA.dll`/`MaaCore.dll` 覆盖回官方版。
+2. 把本仓库编译出的 **`MaaFastcapPlugin.dll`** 放到 `<MAA安装目录>/control_units/`（更新 DLL 前需先完全退出 MAA）。
+3. 启动 MAA → **设置 → 连接设置 → 触控模式**：选 **`MaaFw 插件模式（实验）`**（选其它触控模式时插件下拉不会显示），下方独立一行 **「自定义控制单元（实验）」** 下拉会自动列出 `MaaFastcapPlugin.dll`（显示为 `GetVersion()` 返回值 + 文件名），选中即自动保存。
+4. 填好无线 ADB 地址后点击 **Link Start**。往 `control_units/` 再放入其它符合上述导出约定的第三方 DLL，重启后列表会自动多出对应项；同一连接同一时刻只使用一个插件。
 
-### 官方有更新时怎么升级（维持一份）
+> 升级 `maintenance` 分支本身：官方只改游戏资源时无需重编，同步 `resource/` 即可；官方改 C++/C# 代码时，在本地合并 `upstream/dev-v2` 后 push 触发 `ci-windows-maintenance.yml`，按第 1 步重新覆盖完整包。
 
-- **只更新资源 / 任务 JSON**：不需要编译，直接同步 `resource/` 到 `E:\MAA\Arknights`。
-- **改了 Core 或 GUI 代码**：
-  1. 在源码目录执行 `git fetch upstream` + `git merge upstream/dev-v2`（合并进 `maintenance` 分支，冲突人工解决，保留我们的 18 个文件改动）；
-  2. push 到 `origin/maintenance` 自动触发我们 MAA Fork 上的 `.github/workflows/ci-windows-maintenance.yml`（**只编 Windows x64 单 job**，约 15–20 分钟，不跑官方 9 平台全套）；
-  3. 下载产出的完整 zip，原位覆盖 `E:\MAA\Arknights`（**跳过 `config/`、`data/`、`cache/`、`achievement/`、`control_units/`、`Res/`、`Python/` 等个人目录**），重启 MAA 即可。
+## 方式二：官方原版 MAA 热补丁兼容部署（备用）
 
-## 其它兼容部署方式（备用，非当前自用）
-
-同一份 `src/MaaFastcap.cpp` 同时导出三组符号，编译后产出内容相同、文件名不同的三份 DLL：
+不想换用 `maintenance` 分支完整包时，同一份 `src/MaaFastcap.cpp` 导出的其它两组符号可用于兼容部署（三组符号产物内容相同，仅文件名与导出前缀不同）：
 
 | 文件名 | 导出符号前缀 | 适用场景 |
 |---|---|---|
-| `MaaFastcapPlugin.dll` | `MaaFastcapPlugin*` | **当前自用**：放进 `control_units/`，配合本 Fork `maintenance` 分支（或任何放开白名单的 Core）自动发现 |
-| `MaaLinuxControlUnit.dll` | `MaaLinuxControlUnit*` | **未改 Core 的官方 MAA ≥ v6.23.5 热补丁备用**：放在安装根目录对应白名单库名，配合我们给官方 GUI 打的补丁 `MAA.dll`。一键脚本 `scripts/install_maafw.py`，对应构建工作流 `build-gui-maafw.yml`（Release zip 自带该脚本），详见 `docs/MaaFw-plugin-mode.md` |
-| `MaaAdbControlUnit.dll` | `MaaAdbControlUnit*` | **MAA ≤ v6.23.4 经典直换**：替换根目录同名 DLL，GUI 选 `MaaFwAdb`。脚本在 `scripts/legacy/` |
+| `MaaLinuxControlUnit.dll` | `MaaLinuxControlUnit*` | 官方 MAA **≥ v6.23.5**（未合并插件化 Core）：放在安装根目录对应 `MaaFwController` 白名单库名，配合本仓库编译的补丁版 GUI `MAA.dll`。用 `scripts/install_maafw.py` 一键安装/回滚；对应构建工作流 `build-gui-maafw.yml`（Release zip 自带脚本），详见 `docs/MaaFw-plugin-mode.md` |
+| `MaaAdbControlUnit.dll` | `MaaAdbControlUnit*` | 官方 MAA **≤ v6.23.4**：替换根目录同名 DLL，GUI 触控选 `MaaFwAdb`。脚本在 `scripts/legacy/` |
 
 > 名词区分：`MaaFw` 是官方 MaaFramework 插件槽的缩写（Core `TouchMode` 枚举值），`Fastcap`（MaaFastcap）是我们插件项目的名字。
 
@@ -83,7 +76,7 @@ docs/                        MaaFw-plugin-mode.md（备用热补丁模式说明�
 
 ```powershell
 .\scripts\build_local.ps1
-# 若客户端 OpenCV DLL 被官方更新过，可加 -SyncOpenCVFrom E:\MAA\Arknights
+# 若客户端 OpenCV DLL 被官方更新过，可加 -SyncOpenCVFrom <MAA安装目录>
 ```
 
 云端工作流（本仓库 `.github/workflows/`）：
